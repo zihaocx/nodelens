@@ -1,0 +1,15 @@
+services:
+  nodelens:
+    build: .
+    image: nodelens:latest
+    container_name: nodelens
+    restart: unless-stopped
+    ports:
+      - "5001:5000"
+    volumes:
+      - ./data:/data
+    environment:
+      # 首次启动时创建管理员 admin；不设 ADMIN_PASS 则生成随机密码，写入 data/initial-admin.txt
+      - ADMIN_USER=admin
+      - TZ=Asia/Shanghai
+    mem_limit: 256m

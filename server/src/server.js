@@ -1,0 +1,675 @@
+'use strict';
+/* NodeLens · HTTP 服务：静态站点 + 探针上报 API + 管理 API
+ * 零第三方依赖，只使用 Node 内置模块。 */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, rollup, prune } = require('./db');
+const auth = require('./auth');
+
+const PORT = Number(process.env.PORT || 5000);
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const AGENT_DIR = path.join(__dirname, '..', '..', 'agent');
+
+/* 时区偏移（分钟），让日聚合按本地自然日切分 */
+const TZ_OFFSET = Number(getSetting('tzOffset', process.env.TZ_OFFSET || 480));
+
+/* ---------------- 小工具 ---------------- */
+const now = () => Math.floor(Date.now() / 1000);
+const num = (v, def = 0) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : def;
+};
+const int = (v, def = 0) => Math.round(num(v, def));
+
+function json(res, code, obj, headers = {}) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(body);
+}
+
+function readBody(req, limit = 1 << 20) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('payload too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch (e) { reject(new Error('invalid json')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.sh': 'text/x-shellscript; charset=utf-8',
+};
+
+function sendFile(res, file, { cache = false } = {}) {
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not Found'); }
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': cache ? 'public, max-age=86400' : 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'same-origin',
+    });
+    res.end(buf);
+  });
+}
+
+/* 简易登录限流：每 IP 每分钟 10 次失败 */
+const loginHits = new Map();
+function loginAllowed(ip) {
+  const t = now();
+  const rec = loginHits.get(ip);
+  if (!rec || rec.reset < t) { loginHits.set(ip, { n: 1, reset: t + 60 }); return true; }
+  rec.n++;
+  return rec.n <= 10;
+}
+
+/* ---------------- 序列化 ---------------- */
+const ONLINE_WINDOW = 180; // 秒
+
+function nodeMeta(n) {
+  const latest = metricQ.latest.get(n.id);
+  const online = n.last_seen > now() - ONLINE_WINDOW;
+  const m = latest || {};
+  return {
+    id: n.id,
+    name: n.name,
+    os: n.os, kernel: n.kernel, virt: n.virt,
+    cpuModel: n.cpu_model, cores: n.cpu_cores,
+    memTotalMb: Math.round((n.mem_total_kb || 0) / 1024),
+    diskTotalGb: Math.round((n.disk_total_kb || 0) / 1024 / 1024),
+    ip4: n.ip4, ip6: n.ip6, enabled: !!n.enabled, lastSeen: n.last_seen, online,
+    cpu: num(m.cpu), load1: num(m.load1), load5: num(m.load5), load15: num(m.load15),
+    memUsedMb: Math.round(num(m.mem_used_kb) / 1024),
+    swapUsedMb: Math.round(num(m.swap_used_kb) / 1024),
+    diskUsedGb: +(num(m.disk_used_kb) / 1024 / 1024).toFixed(2),
+    netRxKbps: +(num(m.net_rx_bps) / 1024).toFixed(1),
+    netTxKbps: +(num(m.net_tx_bps) / 1024).toFixed(1),
+    uptimeS: int(m.uptime_s),
+    cpuP: +num(m.cpu).toFixed(1),
+    memP: n.mem_total_kb ? +((num(m.mem_used_kb) / n.mem_total_kb) * 100).toFixed(1) : 0,
+    diskP: n.disk_total_kb ? +((num(m.disk_used_kb) / n.disk_total_kb) * 100).toFixed(1) : 0,
+  };
+}
+
+function nodeAllowed(n) { return !!n; }
+
+const RANGES = {
+  '1h': { seconds: 3600, bucket: 60, daily: false },
+  '1d': { seconds: 86400, bucket: 300, daily: false },
+  '1M': { seconds: 30 * 86400, bucket: 86400, daily: true },
+  '1Y': { seconds: 365 * 86400, bucket: 86400 * 1, daily: true },
+};
+
+/* ---------------- 路由 ---------------- */
+const routes = [];
+const route = (method, pattern, handler, opts = {}) => routes.push({ method, pattern, handler, ...opts });
+
+function match(method, pathname) {
+  for (const r of routes) {
+    if (r.method !== method) continue;
+    const m = r.pattern.exec(pathname);
+    if (m) return { r, params: m.slice(1) };
+  }
+  return null;
+}
+
+/* ========== 认证 ========== */
+route('GET', /^\/api\/health$/, async (req, res) => { json(res, 200, { ok: true, ts: now() }); });
+
+route('POST', /^\/api\/login$/, async (req, res, _p, body, ctx) => {
+  if (!loginAllowed(ctx.ip)) return json(res, 429, { error: '尝试过于频繁，请稍后再试' });
+  const username = String(body.username || '').trim();
+  const password = String(body.password || '');
+  const user = userQ.byName.get(username);
+  if (!user || !auth.verifyPassword(password, user.pass_hash)) {
+    return json(res, 401, { error: '用户名或密码错误' });
+  }
+  const { token, maxAge } = auth.createSession(user.id);
+  auth.setSessionCookie(res, token, maxAge);
+  json(res, 200, { ok: true, username: user.username, role: user.role });
+});
+
+route('POST', /^\/api\/logout$/, async (req, res, _p, _b, ctx) => {
+  auth.destroySession(ctx.user && ctx.user.token);
+  auth.clearSessionCookie(res);
+  json(res, 200, { ok: true });
+});
+
+route('GET', /^\/api\/me$/, async (req, res, _p, _b, ctx) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  json(res, 200, { username: ctx.user.username, role: ctx.user.role });
+});
+
+/* ========== 探针上报 ==========
+ * body: { meta:{name,os,kernel,virt,cpuModel,cores,memTotalMb,diskTotalGb,ip4,ip6},
+ *         metrics:{cpu,load1,load5,load15,memUsedMb,swapUsedMb,diskUsedGb,netRxKbps,netTxKbps,rxBytes,txBytes,uptimeS},
+ *         latency:[{net,min,avg,max}, ...],
+ *         probes:[{id,latency|min,avg,max}, ...] }  各延迟目标的探测结果
+ * 也兼容早期的扁平格式。 */
+const lastBytes = new Map();
+
+/* 从请求头取节点（Bearer token），供上报与延迟目标清单复用 */
+function nodeFromReq(req) {
+  const authz = String(req.headers.authorization || '');
+  const token = authz.startsWith('Bearer ') ? authz.slice(7).trim() : String(req.headers['x-node-token'] || '');
+  return token ? nodeQ.byToken.get(token) : null;
+}
+
+route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
+  const node = nodeFromReq(req);
+  if (!node) return json(res, 401, { error: '无效的节点 token' });
+  if (!node.enabled) return json(res, 403, { error: '节点已被禁用' });
+
+  const ts = now();
+  const m = body.metrics || body;
+  const meta = body.meta || body;
+  const mbToKb = (v) => Math.max(0, Math.round(num(v) * 1024));
+  const gbToKb = (v) => Math.max(0, Math.round(num(v) * 1024 * 1024));
+  const isNested = !!body.metrics;
+
+  const cpu = Math.max(0, Math.min(100, num(m.cpu)));
+  const memUsedKb = isNested ? mbToKb(m.memUsedMb) : Math.max(0, int(m.mem_used_kb));
+  const swapKb = isNested ? mbToKb(m.swapUsedMb) : Math.max(0, int(m.swap_used_kb));
+  const diskUsedKb = isNested ? gbToKb(m.diskUsedGb) : Math.max(0, int(m.disk_used_kb));
+
+  /* 流量：agent 上报累计字节，这里换算成增量后入库，便于区间/月度求和 */
+  const rxTotal = Math.max(0, int(m.rxBytes));
+  const txTotal = Math.max(0, int(m.txBytes));
+  let rxDelta = 0, txDelta = 0;
+  const prev = lastBytes.get(node.id);
+  if (prev) {
+    if (rxTotal >= prev.rx) rxDelta = rxTotal - prev.rx;
+    if (txTotal >= prev.tx) txDelta = txTotal - prev.tx;
+  }
+  if (rxTotal > 0 || txTotal > 0) lastBytes.set(node.id, { rx: rxTotal, tx: txTotal });
+
+  const kbps = (v) => Math.round(num(v) * 1024); // KB/s → bit/s
+
+  metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
+    memUsedKb, swapKb, diskUsedKb,
+    kbps(m.netRxKbps), kbps(m.netTxKbps), rxDelta, txDelta, int(m.uptimeS));
+
+  /* 老 agent 报上来的 latency[{net,min,avg,max}]：按名字归到同名延迟目标上
+     （内置的 电信/联通/移动/国际 现在也是普通目标），找不到同名目标就忽略 */
+  const toLat = (v) => {
+    const x = v == null || v === '' ? NaN : Number(v);
+    return Number.isFinite(x) && x >= 0 && x < 600000 ? Math.round(x * 100) / 100 : null;
+  };
+  const latArr = Array.isArray(body.latency) ? body.latency : [];
+  for (const item of latArr.slice(0, 50)) {
+    if (!item) continue;
+    const net = String(item.net || '').trim().slice(0, 48);
+    if (!net) continue;
+    const probe = probeQ.byName.get(net);
+    if (!probe) continue;
+    const av = toLat(item.avg);
+    const mn = toLat(item.min);
+    const mx = toLat(item.max);
+    if (mn == null && av == null && mx == null) probeLatQ.ins.run(node.id, probe.id, ts, null, null, null);
+    else probeLatQ.ins.run(node.id, probe.id, ts, mn == null ? av : mn, av == null ? mn : av, mx == null ? (av == null ? mn : av) : mx);
+  }
+
+  /* 延迟目标结果：latency 为 null / 负数表示超时或失败，也入库（图表上显示为断点）
+     兼容两种上报：{id,latency} 单值，或 {id,min,avg,max} 三次探测的区间 */
+  const probeArr = Array.isArray(body.probes) ? body.probes : [];
+  for (const item of probeArr.slice(0, 100)) {
+    if (!item) continue;
+    const pid = int(item.id != null ? item.id : item.probeId);
+    if (pid <= 0) continue;
+    if (!probeQ.byId.get(pid)) continue;
+    const clean = (v) => {
+      const x = v == null || v === '' ? NaN : Number(v);
+      return Number.isFinite(x) && x >= 0 && x < 600000 ? Math.round(x * 100) / 100 : null;
+    };
+    const single = clean(item.latency);
+    let mn = clean(item.min);
+    let av = clean(item.avg != null ? item.avg : item.latency);
+    let mx = clean(item.max);
+    if (single != null && av == null) av = single;
+    if (mn == null && av == null && mx == null) {
+      probeLatQ.ins.run(node.id, pid, ts, null, null, null); // 探测失败
+    } else {
+      if (mn == null) mn = av;
+      if (mx == null) mx = av != null ? av : mn;
+      if (av == null) av = mn != null ? mn : mx;
+      probeLatQ.ins.run(node.id, pid, ts, mn, av, mx);
+    }
+  }
+
+  rollup(node.id, ts, cpu, memUsedKb, diskUsedKb, rxDelta, txDelta);
+  nodeQ.touch.run(ts, node.id);
+  nodeQ.meta.run(
+    String(meta.os || ''), String(meta.kernel || ''), String(meta.virt || ''),
+    String(meta.cpuModel || ''), int(meta.cores), mbToKb(meta.memTotalMb), gbToKb(meta.diskTotalGb),
+    String(meta.ip4 || ''), String(meta.ip6 || ''),
+    String(meta.name || meta.hostname || '').slice(0, 64), node.id,
+  );
+
+  json(res, 200, { ok: true, id: node.id, ts, interval: Number(getSetting('interval', '60')) });
+});
+
+/* 供 agent 拉取延迟目标清单（制表符分隔，便于 shell 解析）：id \t type \t host \t port \t name */
+route('GET', /^\/api\/agent\/probes\.txt$/, async (req, res) => {
+  const node = nodeFromReq(req);
+  if (!node) { res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('unauthorized'); }
+  if (!node.enabled) { res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('disabled'); }
+  const lines = probeQ.enabled.all().map((p) => {
+    const name = String(p.name || '').replace(/[\t\r\n]+/g, ' ').slice(0, 48);
+    return [p.id, p.type, p.host, p.port || 0, name].join('\t');
+  });
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(lines.length ? lines.join('\n') + '\n' : '');
+});
+
+/* ========== 面板数据 ========== */
+route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const list = nodeQ.enabled.all().map(nodeMeta);
+  const monthStart = Math.floor(Date.now() / 1000) - 30 * 86400;
+  let rx = 0, tx = 0;
+  for (const n of list) {
+    const t = metricQ.monthlyTraffic.get(n.id, monthStart);
+    n.monthRxGb = +(t.rx / 1024 ** 3).toFixed(3);
+    n.monthTxGb = +(t.tx / 1024 ** 3).toFixed(3);
+    rx += t.rx; tx += t.tx;
+  }
+  const online = list.filter((n) => n.online);
+  json(res, 200, {
+    nodes: list,
+    summary: {
+      total: list.length,
+      online: online.length,
+      avgPing: null,
+      monthRxGb: +(rx / 1024 ** 3).toFixed(2),
+      monthTxGb: +(tx / 1024 ** 3).toFixed(2),
+    },
+  });
+});
+
+route('GET', /^\/api\/node\/(\d+)$/, async (req, res, [_id], _b, ctx) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const n = nodeQ.byId.get(Number(_id));
+  if (!n) return json(res, 404, { error: '节点不存在' });
+  json(res, 200, { node: nodeMeta(n) });
+});
+
+/* 时序：?range=1h|1d|1M|1Y */
+route('GET', /^\/api\/node\/(\d+)\/series$/, async (req, res, [id], _b, ctx, url) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const n = nodeQ.byId.get(Number(id));
+  if (!n) return json(res, 404, { error: '节点不存在' });
+  const rangeKey = String(url.searchParams.get('range') || '1d');
+  const R = RANGES[rangeKey] || RANGES['1d'];
+  const from = now() - R.seconds;
+  const rows = R.daily
+    ? metricQ.dailyRange.all(n.id, from)
+    : metricQ.range.all(R.bucket, n.id, from);
+
+  const memTotalKb = n.mem_total_kb || 1;
+  const diskTotalKb = n.disk_total_kb || 1;
+  const rxGb = rows.map((r) => +(num(r.rx_bytes) / 1024 ** 3).toFixed(3));
+  const txGb = rows.map((r) => +(num(r.tx_bytes) / 1024 ** 3).toFixed(3));
+  let accRx = 0, accTx = 0;
+  const rxCumGb = rxGb.map((v) => +(accRx += v).toFixed(3));
+  const txCumGb = txGb.map((v) => +(accTx += v).toFixed(3));
+  const series = {
+    labels: rows.map((r) => r.t),
+    cpu: rows.map((r) => +num(r.cpu).toFixed(2)),
+    load: rows.map((r) => +num(r.load1).toFixed(3)),
+    mem: rows.map((r) => +(num(r.mem_used_kb) / 1024).toFixed(1)),
+    swap: rows.map((r) => +(num(r.swap_used_kb) / 1024).toFixed(1)),
+    memP: rows.map((r) => +((num(r.mem_used_kb) / memTotalKb) * 100).toFixed(1)),
+    disk: rows.map((r) => +(num(r.disk_used_kb) / 1024 / 1024).toFixed(3)),
+    diskP: rows.map((r) => +((num(r.disk_used_kb) / diskTotalKb) * 100).toFixed(1)),
+    rxKbps: rows.map((r) => +(num(r.net_rx_bps) / 1024).toFixed(1)),
+    txKbps: rows.map((r) => +(num(r.net_tx_bps) / 1024).toFixed(1)),
+    rxGb, txGb, rxCumGb, txCumGb,
+    totals: { rxGb: +(accRx).toFixed(2), txGb: +(accTx).toFixed(2) },
+    range: rangeKey,
+  };
+  json(res, 200, series);
+});
+
+route('GET', /^\/api\/node\/(\d+)\/latency$/, async (req, res, [id], _b, ctx, url) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const n = nodeQ.byId.get(Number(id));
+  if (!n) return json(res, 404, { error: '节点不存在' });
+  const rangeKey = String(url.searchParams.get('range') || '1d');
+  const R = RANGES[rangeKey] || RANGES['1d'];
+  const from = now() - R.seconds;
+  const rows = metricQ.latRange.all(R.bucket, n.id, from);
+
+  const labels = [];
+  const pos = new Map();
+  const byNet = new Map();
+  for (const r of rows) {
+    if (!pos.has(r.t)) { pos.set(r.t, labels.length); labels.push(r.t); }
+    if (!byNet.has(r.net)) byNet.set(r.net, new Map());
+    byNet.get(r.net).set(r.t, r);
+  }
+  const preferred = ['电信', '联通', '移动', '国际'];
+  const order = [...byNet.keys()].sort((a, b) => {
+    const ia = preferred.indexOf(a), ib = preferred.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  const nets = {};
+  for (const net of order) {
+    const map = byNet.get(net);
+    const col = (k) => labels.map((t) => { const r = map.get(t); return r && r[k] != null ? +Number(r[k]).toFixed(1) : null; });
+    nets[net] = { avg: col('avg'), min: col('min'), max: col('max') };
+  }
+  json(res, 200, { labels, nets, order, range: rangeKey });
+});
+
+/* 某节点各延迟目标的时序：?range=1h|1d|1M|1Y */
+route('GET', /^\/api\/node\/(\d+)\/probes$/, async (req, res, [id], _b, ctx, url) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const n = nodeQ.byId.get(Number(id));
+  if (!n) return json(res, 404, { error: '节点不存在' });
+  const rangeKey = String(url.searchParams.get('range') || '1d');
+  const R = RANGES[rangeKey] || RANGES['1d'];
+  const from = now() - R.seconds;
+
+  const probes = probeQ.all.all(); // 停用的也列出来，历史数据仍可查看
+  const latestRows = probeLatQ.latest.all(n.id, n.id);
+  const latest = new Map(latestRows.map((r) => [r.probe_id, r]));
+
+  const rows = probeLatQ.range.all(R.bucket, n.id, from);
+  const labels = [];
+  const pos = new Map();
+  const byProbe = new Map();
+  for (const r of rows) {
+    if (!pos.has(r.t)) { pos.set(r.t, labels.length); labels.push(r.t); }
+    if (!byProbe.has(r.probe_id)) byProbe.set(r.probe_id, new Map());
+    byProbe.get(r.probe_id).set(r.t, r);
+  }
+
+  const items = probes.map((p) => {
+    const map = byProbe.get(p.id) || new Map();
+    const col = (k) => labels.map((t) => {
+      const r = map.get(t);
+      return r && r[k] != null ? +Number(r[k]).toFixed(1) : null;
+    });
+    const lt = latest.get(p.id);
+    return {
+      id: p.id, name: p.name, type: p.type, host: p.host, port: p.port,
+      enabled: !!p.enabled,
+      latest: lt ? (lt.latency == null ? null : +Number(lt.latency).toFixed(1)) : undefined,
+      latestTs: lt ? lt.ts : 0,
+      avg: col('avg'), min: col('min'), max: col('max'),
+    };
+  });
+  json(res, 200, { labels, items, range: rangeKey });
+});
+
+/* ========== 管理 API ========== */
+const adminOnly = (ctx, res) => {
+  if (!ctx.user) { json(res, 401, { error: '未登录' }); return false; }
+  if (ctx.user.role !== 'admin') { json(res, 403, { error: '需要管理员权限' }); return false; }
+  return true;
+};
+
+route('GET', /^\/api\/admin\/nodes$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const list = nodeQ.all.all().map((n) => ({ ...nodeMeta(n), token: n.token, sort: n.sort, createdAt: n.created_at }));
+  json(res, 200, { nodes: list });
+});
+
+route('POST', /^\/api\/admin\/nodes$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const name = String(body.name || '').trim().slice(0, 64) || '新节点';
+  const token = auth.newNodeToken();
+  const info = nodeQ.ins.run(name, token, 0, now());
+  json(res, 200, { ok: true, id: Number(info.lastInsertRowid), token });
+});
+
+route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const n = nodeQ.byId.get(Number(id));
+  if (!n) return json(res, 404, { error: '节点不存在' });
+  if (typeof body.name === 'string' && body.name.trim()) nodeQ.setName.run(body.name.trim().slice(0, 64), n.id);
+  if (typeof body.enabled === 'boolean') nodeQ.setEnabled.run(body.enabled ? 1 : 0, n.id);
+  if (Number.isFinite(Number(body.sort))) nodeQ.setSort.run(Number(body.sort), n.id);
+  if (body.resetToken) {
+    const token = auth.newNodeToken();
+    nodeQ.setToken.run(token, n.id);
+    return json(res, 200, { ok: true, token });
+  }
+  json(res, 200, { ok: true });
+});
+
+route('DELETE', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  nodeQ.del.run(Number(id));
+  json(res, 200, { ok: true });
+});
+
+/* ---------- 网络延迟目标管理 ---------- */
+const PROBE_MAX = 50;
+const probeView = (p) => ({
+  id: p.id, name: p.name, type: p.type, host: p.host, port: p.port,
+  enabled: !!p.enabled, sort: p.sort, createdAt: p.created_at,
+});
+
+function validateProbe(body, base = {}) {
+  const out = {};
+  if (body.name !== undefined) {
+    const name = String(body.name || '').trim().slice(0, 48);
+    if (!name) return { error: '请填写目标名称' };
+    out.name = name;
+  }
+  if (body.type !== undefined) {
+    const type = String(body.type || '').toLowerCase();
+    if (type !== 'icmp' && type !== 'tcp') return { error: '类型只能是 icmp 或 tcp' };
+    out.type = type;
+  }
+  if (body.host !== undefined) {
+    const host = String(body.host || '').trim().toLowerCase();
+    if (!host || host.length > 253) return { error: '请填写目标地址' };
+    if (!/^[a-z0-9._:-]+$/.test(host)) return { error: '目标只能是域名或 IP 地址' };
+    out.host = host;
+  }
+  if (body.port !== undefined) {
+    const port = int(body.port);
+    if (port < 0 || port > 65535) return { error: '端口需在 1-65535 之间' };
+    out.port = port;
+  }
+  const type = out.type || base.type || 'icmp';
+  const port = out.port !== undefined ? out.port : int(base.port);
+  if (type === 'tcp' && (port < 1 || port > 65535)) return { error: 'TCP 目标需要填写 1-65535 的端口' };
+  if (type === 'icmp') out.port = 0;
+  return { value: out };
+}
+
+route('GET', /^\/api\/admin\/probes$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, { probes: probeQ.all.all().map(probeView), limit: PROBE_MAX });
+});
+
+route('POST', /^\/api\/admin\/probes$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const { c } = probeQ.count.get();
+  if (c >= PROBE_MAX) return json(res, 400, { error: `最多只能创建 ${PROBE_MAX} 个延迟目标` });
+  const v = validateProbe({ name: body.name, type: body.type ?? 'icmp', host: body.host, port: body.port ?? 0 });
+  if (v.error) return json(res, 400, { error: v.error });
+  const val = v.value;
+  const sort = Number(probeQ.maxSort.get().m) + 10;
+  const info = probeQ.ins.run(val.name, val.type, val.host, val.port || 0, 1, sort, now());
+  json(res, 200, { ok: true, id: Number(info.lastInsertRowid) });
+});
+
+route('PATCH', /^\/api\/admin\/probes\/(\d+)$/, async (req, res, [id], body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const p = probeQ.byId.get(Number(id));
+  if (!p) return json(res, 404, { error: '目标不存在' });
+  const v = validateProbe(body, p);
+  if (v.error) return json(res, 400, { error: v.error });
+  const val = v.value;
+  if (val.name !== undefined) probeQ.setName.run(val.name, p.id);
+  if (val.type !== undefined) probeQ.setType.run(val.type, p.id);
+  if (val.host !== undefined) probeQ.setHost.run(val.host, p.id);
+  if (val.port !== undefined) probeQ.setPort.run(val.port, p.id);
+  if (typeof body.enabled === 'boolean') probeQ.setEnabled.run(body.enabled ? 1 : 0, p.id);
+  if (Number.isFinite(Number(body.sort))) probeQ.setSort.run(Number(body.sort), p.id);
+  json(res, 200, { ok: true, probe: probeView(probeQ.byId.get(p.id)) });
+});
+
+route('DELETE', /^\/api\/admin\/probes\/(\d+)$/, async (req, res, [id], _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  probeLatQ.delProbe.run(Number(id));
+  probeQ.del.run(Number(id));
+  json(res, 200, { ok: true });
+});
+
+route('GET', /^\/api\/admin\/users$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, { users: userQ.all.all(), me: ctx.user.id });
+});
+
+route('POST', /^\/api\/admin\/users$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const username = String(body.username || '').trim();
+  const password = String(body.password || '');
+  if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username)) return json(res, 400, { error: '用户名需 3-32 位字母数字' });
+  if (password.length < 6) return json(res, 400, { error: '密码至少 6 位' });
+  if (userQ.byName.get(username)) return json(res, 409, { error: '用户名已存在' });
+  userQ.ins.run(username, auth.hashPassword(password), 'admin', now());
+  json(res, 200, { ok: true });
+});
+
+route('DELETE', /^\/api\/admin\/users\/(\d+)$/, async (req, res, [id], _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const target = userQ.byId.get(Number(id));
+  if (!target) return json(res, 404, { error: '用户不存在' });
+  const { c } = userQ.count.get();
+  if (c <= 1) return json(res, 400, { error: '至少保留一个账号' });
+  if (target.id === ctx.user.id) return json(res, 400, { error: '不能删除当前登录账号' });
+  userQ.del.run(target.id);
+  json(res, 200, { ok: true });
+});
+
+route('POST', /^\/api\/admin\/password$/, async (req, res, _p, body, ctx) => {
+  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  const user = userQ.byId.get(ctx.user.id);
+  if (!user || !auth.verifyPassword(String(body.old || ''), user.pass_hash)) {
+    return json(res, 400, { error: '原密码不正确' });
+  }
+  const next = String(body.new || '');
+  if (next.length < 8) return json(res, 400, { error: '新密码至少 8 位' });
+  userQ.pass.run(auth.hashPassword(next), user.id);
+  json(res, 200, { ok: true });
+});
+
+route('GET', /^\/api\/admin\/settings$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, {
+    retentionDays: Number(getSetting('retentionDays', '90')),
+    interval: Number(getSetting('interval', '60')),
+    tzOffset: TZ_OFFSET,
+  });
+});
+
+route('PATCH', /^\/api\/admin\/settings$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  if (Number.isFinite(Number(body.retentionDays))) {
+    const d = Math.min(3650, Math.max(1, Math.round(Number(body.retentionDays))));
+    setSetting('retentionDays', d);
+  }
+  if (Number.isFinite(Number(body.interval))) {
+    setSetting('interval', Math.min(3600, Math.max(10, Math.round(Number(body.interval)))));
+  }
+  json(res, 200, { ok: true });
+});
+
+/* ========== 静态与 SPA ========== */
+function serveStatic(req, res, pathname) {
+  if (pathname === '/install.sh') {
+    return sendFile(res, path.join(AGENT_DIR, 'install.sh'));
+  }
+  if (pathname === '/agent.sh') {
+    return sendFile(res, path.join(AGENT_DIR, 'agent.sh'));
+  }
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  const file = path.join(PUBLIC_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  if (!file.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end('Forbidden'); }
+  fs.stat(file, (err, st) => {
+    if (!err && st.isFile()) return sendFile(res, file);
+    if (pathname.startsWith('/api/')) return json(res, 404, { error: 'not found' });
+    /* 前端页面：未登录访问根路径先给登录页 */
+    sendFile(res, path.join(PUBLIC_DIR, 'index.html'));
+  });
+}
+
+/* ---------------- 启动 ---------------- */
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = decodeURIComponent(url.pathname);
+  const ctx = { ip: req.socket.remoteAddress || '', user: auth.currentUser(req) };
+
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+
+  const hit = match(req.method, pathname);
+  if (hit) {
+    try {
+      const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
+      await hit.r.handler(req, res, hit.params, body, ctx, url);
+    } catch (err) {
+      console.error('[api]', pathname, err.message);
+      if (!res.headersSent) json(res, 400, { error: err.message || '请求处理失败' });
+    }
+    return;
+  }
+
+  if (req.method === 'GET' || req.method === 'HEAD') return serveStatic(req, res, pathname);
+  json(res, 404, { error: 'not found' });
+});
+
+/* 首次启动：初始化管理员账号（未指定 ADMIN_PASS 时随机生成强密码） */
+const initUser = auth.ensureAdmin(
+  process.env.ADMIN_USER || 'admin',
+  process.env.ADMIN_PASS || crypto.randomBytes(9).toString('base64url'),
+);
+if (initUser) {
+  console.log(`\n  ▶ 已创建初始账号: ${initUser.username} / ${initUser.password}`);
+  console.log('  ▶ 请登录后在「后台 → 账号」里修改密码\n');
+  try {
+    fs.writeFileSync(path.join(DATA_DIR, 'initial-admin.txt'),
+      `username=${initUser.username}\npassword=${initUser.password}\n`, { mode: 0o600 });
+  } catch { /* ignore */ }
+}
+
+setInterval(() => {
+  try { prune(Number(getSetting('retentionDays', '90'))); } catch (e) { console.error('[prune]', e.message); }
+}, 10 * 60 * 1000).unref();
+
+server.listen(PORT, HOST, () => {
+  console.log(`NodeLens listening on http://${HOST}:${PORT}  (data: ${DATA_DIR})`);
+});
+
+process.on('SIGTERM', () => server.close(() => process.exit(0)));
+process.on('SIGINT', () => server.close(() => process.exit(0)));

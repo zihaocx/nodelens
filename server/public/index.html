@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>仪表盘 · NodeLens</title>
+<link rel="stylesheet" href="/style.css">
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="#/"><span class="logo">N</span>NodeLens</a>
+    <div class="topstats">
+      <span><i class="dot"></i><b id="s-online">–</b> / <b id="s-total">–</b> 在线</span>
+      <span>近 30 天流量 <b id="s-traffic">–</b></span>
+      <span id="s-clock">–</span>
+    </div>
+    <div class="userbox">
+      <span id="who">–</span>
+      <a class="linkbtn" href="/admin.html">后台</a>
+      <button class="linkbtn" id="logout">退出</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap" id="app"></main>
+
+<footer class="foot wrap">NodeLens · 开源自托管 VPS 探针</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

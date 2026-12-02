@@ -1,0 +1,328 @@
+#!/bin/sh
+# NodeLens agent —— 采集系统指标并上报
+# 由 install.sh 安装为 systemd / openrc 服务；也可手动调试：
+#   sh agent.sh --once        采集并上报一次，打印结果
+#   sh agent.sh              持续运行（默认 60 秒一轮）
+
+CONF_FILE="${NODELENS_CONF:-/etc/nodelens/agent.env}"
+STATE_DIR="${NODELENS_STATE:-/var/lib/nodelens}"
+PING_INTERVAL=300          # 延迟探测间隔（秒），其余轮次复用上次结果
+PING_COUNT=5
+
+log() { printf '%s [nodelens-agent] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
+
+[ -f "$CONF_FILE" ] || { log "缺少配置文件 $CONF_FILE"; exit 1; }
+# shellcheck disable=SC1090
+. "$CONF_FILE"
+TOKEN="${TOKEN:-}"
+SERVER="${SERVER:-}"
+[ -n "$TOKEN" ] && [ -n "$SERVER" ] || { log "TOKEN / SERVER 未配置"; exit 1; }
+SERVER="${SERVER%/}"
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+# ---------- 基础信息（每轮都取，便宜） ----------
+read_cpu_ticks() {
+  # 输出: total idle
+  head -n1 /proc/stat | awk '{total=0; for(i=2;i<=NF;i++) total+=$i; print total, $5+$6}'
+}
+
+cpu_percent() {
+  set -- $(read_cpu_ticks)
+  t1=$1; i1=$2
+  sleep 1
+  set -- $(read_cpu_ticks)
+  t2=$1; i2=$2
+  dt=$((t2 - t1)); di=$((i2 - i1))
+  if [ "$dt" -gt 0 ]; then
+    awk -v d="$dt" -v i="$di" 'BEGIN { v = 100 * (d - i) / d; if (v < 0) v = 0; if (v > 100) v = 100; printf "%.2f", v }'
+  else
+    echo "0.00"
+  fi
+}
+
+mem_info() {
+  memtotal=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+  memavail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+  [ -n "$memavail" ] || memavail=$(awk '/^MemFree:/ {print $2}' /proc/meminfo)
+  swaptotal=$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)
+  swapfree=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+  mem_used_mb=$(( (memtotal - memavail) / 1024 ))
+  mem_total_mb=$(( memtotal / 1024 ))
+  swap_used_mb=$(( (swaptotal - swapfree) / 1024 ))
+}
+
+disk_info() {
+  set -- $(df -k / | tail -n1)
+  used_kb=$3; avail_kb=$4
+  disk_used_gb=$(awk -v u="$used_kb" 'BEGIN { printf "%.2f", u / 1048576 }')
+  disk_total_gb=$(awk -v u="$used_kb" -v a="$avail_kb" 'BEGIN { printf "%.2f", (u + a) / 1048576 }')
+}
+
+net_info() {
+  # 累计字节
+  rx=0; tx=0
+  for f in /sys/class/net/*/statistics/rx_bytes; do
+    [ -f "$f" ] || continue
+    case "$f" in */lo/*) continue ;; esac
+    n=$(cat "$f" 2>/dev/null); rx=$((rx + ${n:-0}))
+  done
+  for f in /sys/class/net/*/statistics/tx_bytes; do
+    [ -f "$f" ] || continue
+    case "$f" in */lo/*) continue ;; esac
+    n=$(cat "$f" 2>/dev/null); tx=$((tx + ${n:-0}))
+  done
+  now=$(date +%s)
+  prev=""
+  [ -f "$STATE_DIR/net.state" ] && prev=$(cat "$STATE_DIR/net.state")
+  net_rx_kbps=0; net_tx_kbps=0
+  if [ -n "$prev" ]; then
+    set -- $prev
+    p_now=$1; p_rx=$2; p_tx=$3
+    dt=$((now - p_now))
+    [ "$dt" -gt 0 ] || dt=1
+    if [ "$rx" -ge "$p_rx" ] 2>/dev/null; then
+      net_rx_kbps=$(awk -v d="$((rx - p_rx))" -v t="$dt" 'BEGIN { printf "%.1f", d / t * 8 / 1024 }')
+      net_tx_kbps=$(awk -v d="$((tx - p_tx))" -v t="$dt" 'BEGIN { printf "%.1f", d / t * 8 / 1024 }')
+    fi
+  fi
+  printf '%s %s %s\n' "$now" "$rx" "$tx" > "$STATE_DIR/net.state"
+}
+
+uptime_s() { awk '{print int($1)}' /proc/uptime; }
+
+loads() {
+  set -- $(cat /proc/loadavg)
+  load1=$1; load5=$2; load15=$3
+}
+
+virt_info() {
+  if command -v systemd-detect-virt >/dev/null 2>&1; then
+    v=$(systemd-detect-virt 2>/dev/null || true)
+    [ -n "$v" ] && [ "$v" != "none" ] && { echo "$v"; return; }
+  fi
+  if grep -qm1 'hypervisor' /proc/cpuinfo 2>/dev/null; then
+    if grep -qm1 'KVM' /proc/cpuinfo 2>/dev/null; then echo "kvm"
+    elif grep -qm1 'VMware' /proc/cpuinfo 2>/dev/null; then echo "vmware"
+    elif grep -qm1 'Microsoft' /proc/cpuinfo 2>/dev/null; then echo "hyper-v"
+    else echo "virtual"; fi
+  else
+    echo "unknown"
+  fi
+}
+
+ip_addrs() {
+  ip4=""; ip6=""
+  if command -v ip >/dev/null 2>&1; then
+    ip4=$(ip -4 addr show scope global 2>/dev/null | awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}')
+    ip6=$(ip -6 addr show scope global 2>/dev/null | awk '/inet6 / {sub(/\/.*/, "", $2); print $2; exit}')
+  fi
+  [ -n "$ip4" ] || ip4=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$ip4" ] || ip4="0.0.0.0"
+}
+
+json_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/ /g' | tr -d '\r\n'
+}
+
+os_name() {
+  if [ -f /etc/os-release ]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    printf '%s %s' "${NAME:-Linux}" "${VERSION_ID:-}"
+  else
+    uname -s
+  fi
+}
+
+kernel() { uname -r; }
+
+cpu_model() {
+  awk -F': ' '/model name|Hardware|Processor/ {print $2; exit}' /proc/cpuinfo | sed 's/  */ /g'
+}
+
+# ---------- 延迟探测 ----------
+LAT_STATE="$STATE_DIR/latency.json"
+LAT_LAST="$STATE_DIR/latency.ts"
+
+ping_one() {
+  # 输出 "min avg max"（ms，两位小数）；失败输出 "0 0 0"
+  host="$1"
+  if command -v ping >/dev/null 2>&1; then
+    out=$(ping -n -c "$PING_COUNT" -W 1 -q "$host" 2>/dev/null || true)
+    if [ -n "$out" ]; then
+      echo "$out" | awk -F'/' '/min\/avg\/max/ { printf "%.2f %.2f %.2f", $4, $5, $6; found=1 } END { if (!found) print "0 0 0" }'
+      return
+    fi
+  fi
+  echo "0 0 0"
+}
+
+probe_latency() {
+  now=$(date +%s)
+  last=0
+  [ -f "$LAT_LAST" ] && last=$(cat "$LAT_LAST" 2>/dev/null || echo 0)
+  if [ -f "$LAT_STATE" ] && [ "$last" != "0" ] && [ $((now - last)) -lt "$PING_INTERVAL" ]; then
+    cat "$LAT_STATE"
+    return
+  fi
+  targets=""
+  for spec in "电信:${NL_LAT_CT:-202.96.209.133}" "联通:${NL_LAT_CU:-210.22.97.1}" "移动:${NL_LAT_CM:-120.196.165.24}" "国际:${NL_LAT_CI:-1.1.1.1}"; do
+    label=${spec%%:*}
+    host=${spec#*:}
+    set -- $(ping_one "$host")
+    item=$(printf '{"net":"%s","min":%s,"avg":%s,"max":%s}' "$label" "$1" "$2" "$3")
+    if [ -z "$targets" ]; then targets="$item"; else targets="$targets,$item"; fi
+  done
+  echo "[$targets]" > "$LAT_STATE"
+  echo "$now" > "$LAT_LAST"
+  cat "$LAT_STATE"
+}
+
+# ---------- 自定义探针（后台定义，icmp / tcp） ----------
+PROBE_LIST="$STATE_DIR/probes.txt"     # 服务端下发的探针清单缓存
+PROBE_LIST_TS="$STATE_DIR/probes.ts"   # 上次拉取时间
+PROBE_REFRESH="${NL_PROBE_REFRESH:-300}"  # 清单刷新间隔（秒）
+
+ms_now() {
+  # 输出毫秒时间戳；不支持 %N 的 date 返回 0
+  v=$(date +%s%N 2>/dev/null)
+  case "$v" in ''|*N*) echo 0 ;; *) echo $((v / 1000000)) ;; esac
+}
+
+fetch_probes() {
+  [ "${NL_PROBES:-1}" = "0" ] && return 0
+  now=$(date +%s)
+  last=0
+  [ -f "$PROBE_LIST_TS" ] && last=$(cat "$PROBE_LIST_TS" 2>/dev/null || echo 0)
+  [ "$last" != "0" ] && [ $((now - last)) -lt "$PROBE_REFRESH" ] && return 0
+  tf="$STATE_DIR/probes.new"
+  ok=0
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS -m 8 -H "Authorization: Bearer $TOKEN" "$SERVER/api/agent/probes.txt" -o "$tf" 2>/dev/null && ok=1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 8 -O "$tf" --header="Authorization: Bearer $TOKEN" "$SERVER/api/agent/probes.txt" 2>/dev/null && ok=1
+  fi
+  if [ "$ok" = "1" ]; then
+    mv "$tf" "$PROBE_LIST"
+    echo "$now" > "$PROBE_LIST_TS"
+  fi
+  rm -f "$tf"
+}
+
+icmp_probe() {
+  # 输出 "min avg max"（ms，一位小数）；全部丢包时返回 1
+  host=$1
+  command -v ping >/dev/null 2>&1 || return 1
+  out=$(ping -n -c 3 -W 2 -q "$host" 2>/dev/null | sed -n 's/.*= *//p' | head -n 1)
+  [ -n "$out" ] || return 1
+  echo "$out" | awk -F'/' 'NF>=3 { printf "%.1f %.1f %.1f", $1, $2, $3; ok=1 } END { if (!ok) exit 1 }'
+}
+
+tcp_one() {
+  host=$1; port=$2
+  t0=$(ms_now)
+  [ "$t0" = "0" ] && return 1
+  timeout 3 bash -c "exec 3<>/dev/tcp/$host/$port" </dev/null >/dev/null 2>&1 || return 1
+  t1=$(ms_now)
+  [ "$t1" -ge "$t0" ] || return 1
+  echo $((t1 - t0))
+}
+
+tcp_probe() {
+  # 连 3 次取 min/avg/max；全部失败返回 1
+  host=$1; port=$2
+  command -v bash >/dev/null 2>&1 || return 1
+  command -v timeout >/dev/null 2>&1 || return 1
+  vals=""
+  i=1
+  while [ "$i" -le 3 ]; do
+    v=$(tcp_one "$host" "$port" || true)
+    case "$v" in ''|*[!0-9]*) : ;; *) vals="$vals $v" ;; esac
+    i=$((i + 1))
+  done
+  [ -n "$vals" ] || return 1
+  echo "$vals" | awk '{ min=$1; max=$1; s=0; n=0; for (i=1; i<=NF; i++) { v=$i; if (v<min) min=v; if (v>max) max=v; s+=v; n++ } printf "%.1f %.1f %.1f", min, s/n, max }'
+}
+
+probe_results() {
+  [ -s "$PROBE_LIST" ] || { echo "[]"; return; }
+  out=""
+  while IFS="$(printf '\t')" read -r pid ptype phost pport pname; do
+    [ -n "$pid" ] || continue
+    case "$ptype" in
+      icmp) res=$(icmp_probe "$phost" || true) ;;
+      tcp)  res=$(tcp_probe "$phost" "$pport" || true) ;;
+      *) continue ;;
+    esac
+    if [ -n "$res" ]; then
+      set -- $res
+      item=$(printf '{"id":%s,"min":%s,"avg":%s,"max":%s}' "$pid" "$1" "$2" "$3")
+    else
+      item=$(printf '{"id":%s,"latency":null}' "$pid")
+    fi
+    if [ -z "$out" ]; then out="$item"; else out="$out,$item"; fi
+  done < "$PROBE_LIST"
+  echo "[$out]"
+}
+
+# ---------- 上报 ----------
+report() {
+  cpu=$(cpu_percent)
+  mem_info
+  disk_info
+  net_info
+  uptime=$(uptime_s)
+  loads
+  virt=$(virt_info)
+  ip_addrs
+  host=$(hostname 2>/dev/null || echo "unnamed")
+  name=$(printf '%s' "$host" | sed -e 's/[^A-Za-z0-9_.-]/-/g' | cut -c1-48)
+  [ -n "$name" ] || name="vps"
+  os=$(os_name)
+  kern=$(kernel)
+  model=$(cpu_model)
+  cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo)
+  lat='[]'
+  # 内置四线路现在由后台下发的 ICMP 探针负责，老式 latency 上报默认关闭（NL_LATENCY=1 可打开）
+  if [ "${NL_LATENCY:-0}" = "1" ]; then lat=$(probe_latency); fi
+  fetch_probes
+  probes=$(probe_results)
+
+  meta=$(printf '{"name":"%s","os":"%s","kernel":"%s","virt":"%s","cpuModel":"%s","cores":%s,"memTotalMb":%s,"diskTotalGb":%s,"ip4":"%s","ip6":"%s"}' \
+    "$(json_escape "$name")" "$(json_escape "$os")" "$(json_escape "$kern")" "$(json_escape "$virt")" \
+    "$(json_escape "$model")" "${cores:-1}" "${mem_total_mb:-0}" "${disk_total_gb:-0}" \
+    "$(json_escape "$ip4")" "$(json_escape "$ip6")")
+
+  body=$(printf '{"meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
+    "$meta" "${cpu:-0}" "${load1:-0}" "${load5:-0}" "${load15:-0}" "${mem_used_mb:-0}" "${mem_total_mb:-0}" "${swap_used_mb:-0}" \
+    "${disk_used_gb:-0}" "${disk_total_gb:-0}" "${net_rx_kbps:-0}" "${net_tx_kbps:-0}" "${rx:-0}" "${tx:-0}" "${uptime:-0}" "$lat" "${probes:-[]}")
+
+  if command -v curl >/dev/null 2>&1; then
+    resp=$(printf '%s' "$body" | curl -fsS -m 20 -X POST "$SERVER/api/ingest" \
+      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' --data-binary @- 2>&1) || {
+      log "上报失败: $resp"; return 1; }
+  elif command -v wget >/dev/null 2>&1; then
+    tf=$(mktemp)
+    printf '%s' "$body" > "$tf"
+    wget -q -T 20 -O - --header="Authorization: Bearer $TOKEN" \
+      --header='Content-Type: application/json' --post-file="$tf" "$SERVER/api/ingest" || { rm -f "$tf"; log "上报失败"; return 1; }
+    rm -f "$tf"
+  else
+    log "缺少 curl/wget"; return 1
+  fi
+  return 0
+}
+
+case "${1:-}" in
+  --once)
+    report && log "已上报一次"
+    ;;
+  *)
+    log "启动，server=$SERVER"
+    while true; do
+      report || true
+      sleep "${NL_INTERVAL:-60}"
+    done
+    ;;
+esac

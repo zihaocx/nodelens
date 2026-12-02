@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>后台 · NodeLens</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="/"><span class="logo">N</span>NodeLens</a>
+    <div class="topstats"><span>后台管理</span></div>
+    <div class="userbox">
+      <span id="who">–</span>
+      <a class="linkbtn" href="/">仪表盘</a>
+      <button class="linkbtn" id="logout">退出</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="admin-grid" style="margin-top:22px">
+
+    <section class="sec">
+      <div class="sec-head">
+        <h3>节点</h3>
+        <span class="desc" style="margin:0">每个节点一条服务端 token，安装脚本自带上报</span>
+        <span class="sp"></span>
+        <div class="row-flex">
+          <input type="text" id="newName" placeholder="节点名称，如 HK-HKG-01">
+          <button class="btn sm" id="addNode" style="background:var(--accent);border:none;color:#fff;height:34px;padding:0 14px">新建节点</button>
+        </div>
+      </div>
+      <div id="installBox"></div>
+      <table class="tbl" id="nodeTbl">
+        <thead><tr><th>节点</th><th>状态</th><th>系统</th><th>最后上报</th><th style="text-align:right">操作</th></tr></thead>
+        <tbody><tr><td colspan="5" style="color:#9aa3ad">加载中…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section class="sec">
+      <div class="sec-head">
+        <h3>网络延迟</h3>
+        <span class="desc" style="margin:0">每个目标都会在所有节点上做探测，支持 ICMP 与 TCP；名称和目标都可以随时改</span>
+      </div>
+      <table class="tbl" id="probeTbl">
+        <thead><tr><th>名称</th><th>类型</th><th>目标（域名 / IP）</th><th>端口</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+        <tbody><tr><td colspan="6" style="color:#9aa3ad">加载中…</td></tr></tbody>
+      </table>
+      <div class="row-flex" style="margin-top:12px">
+        <input type="text" id="pName" placeholder="名称，如 电信 / Cloudflare">
+        <select id="pType">
+          <option value="icmp">ICMP (ping)</option>
+          <option value="tcp">TCP (端口连通)</option>
+        </select>
+        <input type="text" id="pHost" placeholder="域名或 IP，如 1.1.1.1">
+        <input type="number" id="pPort" placeholder="端口" min="1" max="65535" style="width:110px" disabled>
+        <button class="btn ghost sm" id="addProbe" style="height:34px">添加目标</button>
+      </div>
+      <div class="hint-line">内置的 电信 / 联通 / 移动 / 国际 就是四个 ICMP 目标，改名或换 IP 直接改这一张表即可；各节点 agent 会在 5 分钟内拉到新清单（NL_PROBE_REFRESH 可调）。</div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h3>账号</h3><span class="desc" style="margin:0">所有账号均为管理员权限</span></div>
+      <table class="tbl" id="userTbl">
+        <thead><tr><th>用户名</th><th>创建时间</th><th style="text-align:right">操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="row-flex" style="margin-top:12px">
+        <input type="text" id="newUser" placeholder="新用户名">
+        <input type="password" id="newPass" placeholder="密码（至少 6 位）">
+        <button class="btn ghost sm" id="addUser" style="height:34px">创建账号</button>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h3>修改我的密码</h3></div>
+      <div class="row-flex">
+        <input type="password" id="oldPass" placeholder="原密码">
+        <input type="password" id="newPass2" placeholder="新密码（至少 8 位）">
+        <button class="btn ghost sm" id="changePass" style="height:34px">保存</button>
+        <span id="passMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h3>系统设置</h3></div>
+      <div class="row-flex">
+        <label style="font-size:12px;color:var(--muted)">数据保留（天）</label>
+        <input type="number" id="retention" min="1" max="3650" style="width:100px">
+        <label style="font-size:12px;color:var(--muted)">上报间隔（秒）</label>
+        <input type="number" id="interval" min="10" max="3600" style="width:100px">
+        <button class="btn ghost sm" id="saveSettings" style="height:34px">保存</button>
+        <span id="setMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<footer class="foot wrap">NodeLens · 开源自托管 VPS 探针</footer>
+<script src="/admin.js"></script>
+</body>
+</html>
