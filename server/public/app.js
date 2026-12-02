@@ -16,10 +16,27 @@
   /* ---------------- 基础工具 ---------------- */
   async function api(path, opts = {}) {
     const r = await fetch(path, { credentials: 'same-origin', ...opts });
-    if (r.status === 401) { location.href = '/login.html'; throw new Error('unauthorized'); }
+    if (r.status === 401) { const e = new Error('unauthorized'); e.status = 401; throw e; }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || '请求失败');
     return data;
+  }
+
+  /* 右上角：登录后显示用户名 + 后台/退出，访客只显示「登录」 */
+  function renderUserbox(me) {
+    const box = $('#userbox');
+    if (!box) return;
+    if (me && me.authenticated) {
+      box.innerHTML = `<span>${esc(me.username)}</span>
+        <a class="linkbtn" href="/admin.html">后台</a>
+        <button class="linkbtn" id="logout">退出</button>`;
+      $('#logout').addEventListener('click', async () => {
+        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+        location.reload();
+      });
+    } else {
+      box.innerHTML = '<a class="linkbtn login" href="/login.html?next=/admin.html">登录</a>';
+    }
   }
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const pad = (n) => String(n).padStart(2, '0');
@@ -502,15 +519,15 @@
 
   /* ================= 启动 ================= */
   (async function boot() {
-    try {
-      const me = await api('/api/me');
-      const who = $('#who'); if (who) who.textContent = me.username;
-      const out = $('#logout');
-      if (out) out.addEventListener('click', async () => {
-        await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
-        location.href = '/login.html';
-      });
-    } catch { return; }
+    let me = { authenticated: false };
+    try { me = await api('/api/me'); } catch { /* 忽略 */ }
+    renderUserbox(me);
+
+    if (!me.authenticated && me.publicAccess === false) {
+      $('#app').innerHTML = `<div class="empty"><h4>需要登录才能查看</h4>
+        <p>管理员关闭了公开访问。<a href="/login.html?next=/">点此登录</a></p></div>`;
+      return;
+    }
 
     await loadNodes();
     updateTopbar();

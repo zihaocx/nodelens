@@ -18,7 +18,8 @@
 - **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令；账号管理；修改密码；数据保留天数与上报间隔
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
-- **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定
+- **公开面板 + 后台分离**：默认访客免登录即可看仪表盘和各类曲线（只读），右上角点「登录」才进后台；后台「系统设置」里可以关掉公开访问
+- **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定；密码存在数据库里，更新版本不会变
 - **存储**：SQLite 单文件（WAL），分钟级数据自动保留（默认 30 天）+ 日级聚合长期保留
 
 ## 截图
@@ -48,6 +49,8 @@ docker compose exec nodelens cat /data/initial-admin.txt   # 首次启动生成�
 docker compose logs nodelens | grep 已创建                  # 日志里也打印了一次
 ```
 
+> 面板默认**访客可看**（只读），右上角点「登录」才进后台；不需要公开的话在「后台 → 系统设置」里关掉「允许访客免登录查看面板」。
+>
 > 密码文件在容器的 `/data` 目录（不是 `/app/data`），对应宿主机的 `./data/`。
 > 如果文件不存在（比如数据卷里已经有旧数据库，服务端不会再次初始化），直接重置一个即可：
 >
@@ -67,11 +70,33 @@ PORT=5001 DATA_DIR=./data node src/server.js
 | `PORT` | `5001` | 监听端口 |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `DATA_DIR` | `./data` | 数据库与初始密码文件目录 |
-| `ADMIN_USER` / `ADMIN_PASS` | `admin` / 随机 | 首次启动创建的管理员 |
+| `ADMIN_USER` / `ADMIN_PASS` | `admin` / 随机 | 首次启动创建的管理员（`ADMIN_PASS` 只在**还没有任何账号**时生效） |
 | `TRUST_PROXY` | 空 | 设为 `1` 时信任 `X-Forwarded-For`（放在 nginx 后面时打开） |
 | `SITE_NAME` | `NodeLens` | 页面标题 |
 
 > 反向代理：把 `/` 直接代理到 `http://127.0.0.1:5001` 即可，建议同时打开 `TRUST_PROXY=1` 并把数据目录挂到宿主机。
+
+### 更新版本
+
+```bash
+cd nodelens
+git pull
+docker compose up -d --build
+```
+
+### 密码不会因为更新而改变
+
+账号和密码都存在 `./data/nodelens.db` 里，重建镜像、重启容器都不会动它。**只有数据目录被换掉/删掉时才会重新初始化**（比如换了个目录重新 clone、或 `docker compose down -v`、或 `docker run` 时忘了 `-v`）。
+
+想彻底避免"密码又被重置"，可以在项目目录建一个 `.env`（已被 `.gitignore` 忽略，`git pull` 不会覆盖）：
+
+```bash
+echo 'ADMIN_PASS=你的密码' > .env
+docker compose up -d --build
+```
+
+这样即使数据目录是空的，初始化出来的密码也是固定的这个；数据目录已有账号时该变量不生效（不会覆盖你后来改过的密码）。
+
 
 ## 添加节点（一键 agent）
 

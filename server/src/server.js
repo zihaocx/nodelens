@@ -163,9 +163,12 @@ route('POST', /^\/api\/logout$/, async (req, res, _p, _b, ctx) => {
   json(res, 200, { ok: true });
 });
 
+/* 当前登录状态：未登录也返回 200，前端据此显示「登录」还是「后台 / 退出」 */
 route('GET', /^\/api\/me$/, async (req, res, _p, _b, ctx) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
-  json(res, 200, { username: ctx.user.username, role: ctx.user.role });
+  if (!ctx.user) return json(res, 200, { authenticated: false, publicAccess: publicAccess() });
+  json(res, 200, {
+    authenticated: true, username: ctx.user.username, role: ctx.user.role, publicAccess: publicAccess(),
+  });
 });
 
 /* ========== 探针上报 ==========
@@ -290,8 +293,18 @@ route('GET', /^\/api\/agent\/probes\.txt$/, async (req, res) => {
 });
 
 /* ========== 面板数据 ========== */
+
+/* 访客能不能直接看面板：默认开，可在后台「系统设置」里关掉 */
+const publicAccess = () => getSetting('publicAccess', '1') !== '0';
+/* 只读接口守卫：公开访问开着就放行访客，关掉了才要求登录 */
+const readOnly = (ctx, res) => {
+  if (ctx.user || publicAccess()) return true;
+  json(res, 401, { error: '未登录' });
+  return false;
+};
+
 route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  if (!readOnly(ctx, res)) return;
   const list = nodeQ.enabled.all().map(nodeMeta);
   const monthStart = Math.floor(Date.now() / 1000) - 30 * 86400;
   let rx = 0, tx = 0;
@@ -315,7 +328,7 @@ route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
 });
 
 route('GET', /^\/api\/node\/(\d+)$/, async (req, res, [_id], _b, ctx) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  if (!readOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(_id));
   if (!n) return json(res, 404, { error: '节点不存在' });
   json(res, 200, { node: nodeMeta(n) });
@@ -323,7 +336,7 @@ route('GET', /^\/api\/node\/(\d+)$/, async (req, res, [_id], _b, ctx) => {
 
 /* 时序：?range=1h|1d|1M|1Y */
 route('GET', /^\/api\/node\/(\d+)\/series$/, async (req, res, [id], _b, ctx, url) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  if (!readOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(id));
   if (!n) return json(res, 404, { error: '节点不存在' });
   const rangeKey = String(url.searchParams.get('range') || '1d');
@@ -359,7 +372,7 @@ route('GET', /^\/api\/node\/(\d+)\/series$/, async (req, res, [id], _b, ctx, url
 });
 
 route('GET', /^\/api\/node\/(\d+)\/latency$/, async (req, res, [id], _b, ctx, url) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  if (!readOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(id));
   if (!n) return json(res, 404, { error: '节点不存在' });
   const rangeKey = String(url.searchParams.get('range') || '1d');
@@ -391,7 +404,7 @@ route('GET', /^\/api\/node\/(\d+)\/latency$/, async (req, res, [id], _b, ctx, ur
 
 /* 某节点各延迟目标的时序：?range=1h|1d|1M|1Y */
 route('GET', /^\/api\/node\/(\d+)\/probes$/, async (req, res, [id], _b, ctx, url) => {
-  if (!ctx.user) return json(res, 401, { error: '未登录' });
+  if (!readOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(id));
   if (!n) return json(res, 404, { error: '节点不存在' });
   const rangeKey = String(url.searchParams.get('range') || '1d');
@@ -612,12 +625,16 @@ route('GET', /^\/api\/admin\/settings$/, async (req, res, _p, _b, ctx) => {
   json(res, 200, {
     retentionDays: Number(getSetting('retentionDays', '90')),
     interval: Number(getSetting('interval', '60')),
+    publicAccess: publicAccess(),
     tzOffset: TZ_OFFSET,
   });
 });
 
 route('PATCH', /^\/api\/admin\/settings$/, async (req, res, _p, body, ctx) => {
   if (!adminOnly(ctx, res)) return;
+  if (body.publicAccess !== undefined) {
+    setSetting('publicAccess', body.publicAccess ? '1' : '0');
+  }
   if (Number.isFinite(Number(body.retentionDays))) {
     const d = Math.min(3650, Math.max(1, Math.round(Number(body.retentionDays))));
     setSetting('retentionDays', d);
@@ -671,19 +688,33 @@ const server = http.createServer(async (req, res) => {
   json(res, 404, { error: 'not found' });
 });
 
-/* 首次启动：初始化管理员账号（未指定 ADMIN_PASS 时随机生成强密码） */
+/* 首次启动：初始化管理员账号（未指定 ADMIN_PASS 时随机生成强密码）
+ * 已有账号时什么都不做——密码存在 data/nodelens.db 里，重建镜像/重启容器都不会变。 */
 const initUser = auth.ensureAdmin(
   process.env.ADMIN_USER || 'admin',
   process.env.ADMIN_PASS || crypto.randomBytes(9).toString('base64url'),
 );
 if (initUser) {
   console.log(`\n  ▶ 已创建初始账号: ${initUser.username} / ${initUser.password}`);
-  console.log('  ▶ 请登录后在「后台 → 账号」里修改密码\n');
+  console.log('  ▶ 请登录后在「后台 → 账号」里修改密码');
+  console.log(`  ▶ 密码已写入 ${path.join(DATA_DIR, 'initial-admin.txt')}，数据库在 ${path.join(DATA_DIR, 'nodelens.db')}\n`);
   try {
     fs.writeFileSync(path.join(DATA_DIR, 'initial-admin.txt'),
       `username=${initUser.username}\npassword=${initUser.password}\n`, { mode: 0o600 });
   } catch { /* ignore */ }
+} else {
+  console.log(`  ▶ 数据目录 ${DATA_DIR} 已有 ${userQ.count.get().c} 个账号，跳过初始化（账号密码保持不变）`);
 }
+
+/* 容器里却没挂卷时提醒一下：否则每次重建镜像账号密码都会被重置 */
+try {
+  const inDocker = fs.existsSync('/.dockerenv');
+  const sameDev = fs.statSync(DATA_DIR).dev === fs.statSync(path.dirname(DATA_DIR)).dev;
+  if (inDocker && sameDev) {
+    console.warn('\n  ⚠ 数据目录 ' + DATA_DIR + ' 不是挂载卷：重建容器会丢数据（账号、密码、历史）。'
+      + '\n    请用 docker compose 启动，或在 docker run 时加上 -v $PWD/data:/data\n');
+  }
+} catch { /* ignore */ }
 
 setInterval(() => {
   try { prune(Number(getSetting('retentionDays', '90'))); } catch (e) { console.error('[prune]', e.message); }

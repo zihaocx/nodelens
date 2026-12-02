@@ -6,7 +6,7 @@
 
   async function api(path, opts = {}) {
     const r = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
-    if (r.status === 401) { location.href = '/login.html'; throw new Error('unauthorized'); }
+    if (r.status === 401) { location.href = '/login.html?next=/admin.html'; throw new Error('unauthorized'); }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || '请求失败');
     return data;
@@ -96,6 +96,7 @@
   async function loadSettings() {
     const s = await api('/api/admin/settings');
     $('#retention').value = s.retentionDays;
+  $('#publicAccess').checked = s.publicAccess !== false;
     $('#interval').value = s.interval;
   }
 
@@ -380,7 +381,11 @@
     try {
       await api('/api/admin/settings', {
         method: 'PATCH',
-        body: JSON.stringify({ retentionDays: Number($('#retention').value), interval: Number($('#interval').value) }),
+        body: JSON.stringify({
+          retentionDays: Number($('#retention').value),
+          interval: Number($('#interval').value),
+          publicAccess: $('#publicAccess').checked,
+        }),
       });
       toast($('#setMsg'), '已保存（上报间隔对下一次上报生效）');
     } catch (err) { toast($('#setMsg'), err.message, false); }
@@ -388,7 +393,7 @@
 
   $('#logout').addEventListener('click', async () => {
     await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
-    location.href = '/login.html';
+    location.href = '/login.html?next=/admin.html';
   });
 
   (async function boot() {

@@ -3,3 +3,4 @@ data/
 .dev/
 *.log
 .DS_Store
+.env

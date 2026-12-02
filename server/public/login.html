@@ -21,7 +21,7 @@
     </div>
     <div class="msg" id="msg"></div>
     <button class="btn" id="btn" type="submit">登录</button>
-    <div class="hintline">初始账号见服务端启动日志或 <code>data/initial-admin.txt</code></div>
+    <div class="hintline">初始账号见服务端启动日志或 <code>data/initial-admin.txt</code>；忘记密码可用 <code>docker compose exec nodelens node scripts/reset-admin.js 新密码</code> 重置</div>
   </form>
 </div>
 <script>
@@ -44,7 +44,8 @@ form.addEventListener('submit', async (e) => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || '登录失败');
-    location.href = '/';
+    const next = new URLSearchParams(location.search).get('next');
+    location.href = next && next.startsWith('/') ? next : '/admin.html';
   } catch (err) {
     msg.textContent = err.message;
     btn.disabled = false;

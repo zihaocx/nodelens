@@ -11,5 +11,7 @@ services:
     environment:
       # 首次启动时创建管理员 admin；不设 ADMIN_PASS 则生成随机密码，写入 data/initial-admin.txt
       - ADMIN_USER=admin
+      # 固定初始密码：在项目目录新建 .env 写 ADMIN_PASS=你的密码（只在该 data 目录首次建库时生效）
+      - ADMIN_PASS=${ADMIN_PASS:-}
       - TZ=Asia/Shanghai
     mem_limit: 256m
