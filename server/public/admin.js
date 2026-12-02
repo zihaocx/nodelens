@@ -99,12 +99,6 @@
     $('#interval').value = s.interval;
   }
 
-  async function loadSettings() {
-    const s = await api('/api/admin/settings');
-    $('#retention').value = s.retentionDays;
-    $('#interval').value = s.interval;
-  }
-
   /* ---------------- 网络延迟目标 ---------------- */
   async function loadProbes() {
     const { probes } = await api('/api/admin/probes');

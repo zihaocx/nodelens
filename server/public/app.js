@@ -156,7 +156,7 @@
     $('#app').innerHTML = `
       <section class="strip">
         <div class="kpi"><span>节点总数</span><strong>${list.length}<small>台</small></strong></div>
-        <div class="kpi"><span>在线 / 离线</span><strong>${online}<small>/ ${list.length - online}</small></strong></div>
+        <div class="kpi"><span>在线 / 全部</span><strong>${online}<small>/ ${list.length}</small></strong></div>
         <div class="kpi"><span>实时下行合计</span><strong>${fmtSpeed(rx)}</strong></div>
         <div class="kpi"><span>实时上行合计</span><strong>${fmtSpeed(tx)}</strong></div>
         <div class="kpi"><span>近 30 天流量</span><strong>${fmtGb(trafficTotal)}</strong></div>
