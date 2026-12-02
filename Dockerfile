@@ -5,6 +5,7 @@ WORKDIR /app
 
 COPY server/ /app/server/
 COPY agent/ /app/agent/
+COPY scripts/ /app/scripts/
 
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \

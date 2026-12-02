@@ -16,7 +16,7 @@
 - **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
 - **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令；账号管理；修改密码；数据保留天数与上报间隔
-- **登录**：默认账号 `admin`，首次启动生成随机密码写入 `data/initial-admin.txt`，也可用 `ADMIN_PASS` 指定
+- **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定
 - **存储**：SQLite 单文件（WAL），分钟级数据自动保留（默认 30 天）+ 日级聚合长期保留
 
 ## 截图
@@ -42,8 +42,16 @@
 git clone https://github.com/zihaocx/nodelens.git && cd nodelens
 docker compose up -d --build
 # 打开 http://<服务器IP>:5001
-docker compose exec nodelens cat /app/data/initial-admin.txt   # 首次启动的 admin 密码
+docker compose exec nodelens cat /data/initial-admin.txt   # 首次启动生成的 admin 密码
+docker compose logs nodelens | grep 已创建                  # 日志里也打印了一次
 ```
+
+> 密码文件在容器的 `/data` 目录（不是 `/app/data`），对应宿主机的 `./data/`。
+> 如果文件不存在（比如数据卷里已经有旧数据库，服务端不会再次初始化），直接重置一个即可：
+>
+> ```bash
+> docker compose exec nodelens node scripts/reset-admin.js 你的新密码
+> ```
 
 ### 直接跑（需要 Node.js 22+，因为用到内置 node:sqlite）
 
@@ -169,9 +177,40 @@ nodelens/
 │   ├── src/{server.js,db.js,auth.js}
 │   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js}
 ├── agent/{install.sh,agent.sh}
-├── scripts/seed-demo.js        # 造演示数据
+├── scripts/{seed-demo.js,reset-admin.js}
 ├── Dockerfile / docker-compose.yml
 ```
+
+## 常见问题
+
+**找不到 / 忘记 admin 密码？**
+
+密码只在「首次启动、且数据库里还没有任何用户」时生成一次。Docker 部署下文件在容器的 `/data/`：
+
+```bash
+docker compose exec nodelens ls -l /data            # 确认数据目录挂载
+docker compose exec nodelens cat /data/initial-admin.txt
+docker compose logs nodelens | grep 已创建           # 启动日志里也有
+```
+
+文件不存在（数据卷里已有旧库、或已改过密码）就直接重置：
+
+```bash
+docker compose exec nodelens node scripts/reset-admin.js 新密码          # 重置 admin
+docker compose exec nodelens node scripts/reset-admin.js 新密码 用户名    # 或指定账号
+```
+
+不带密码参数会生成随机密码并打印。重置会同时清掉该账号已登录的会话。
+
+**怎么更新到最新版？**
+
+```bash
+cd nodelens && git pull && docker compose up -d --build
+```
+
+数据在 `./data/`，重建容器不会丢。
+
+**端口 5001 被占用？** 改 `docker-compose.yml` 里的 `"5001:5000"`（右边那个 5000 别动，是容器内端口）。
 
 ## Roadmap
 
