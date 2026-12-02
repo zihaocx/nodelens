@@ -57,6 +57,11 @@
     if (/[\u3400-\u9fff]/.test(s)) return s.match(/[\u3400-\u9fff]/)[0];
     return s.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
   };
+  /* 有国家代码就显示国旗，识别不出来退回首字母小方块 */
+  const flagImg = (n) => (n.country
+    ? `<img src="/flags/${esc(n.country)}.svg" alt="${esc(n.country)}" loading="lazy">`
+    : esc(initials(n.name)));
+  const avatarHTML = (n) => `<span class="avatar${n.country ? ' flag' : ''}" style="background:${n.country ? '#fff' : avatarColor(n.name)}">${flagImg(n)}</span>`;
 
   /* 平滑：三点滑动平均 + 邻点压角，把上报噪声磨圆 */
   function smooth(arr) {
@@ -124,7 +129,7 @@
       };
       return `<article class="card ${n.online ? '' : 'off'}" data-id="${n.id}">
         <div class="chead">
-          <span class="avatar" style="background:${avatarColor(n.name)}">${initials(n.name)}</span>
+          ${avatarHTML(n)}
           <div class="tt"><h3>${esc(n.name)}</h3><p>${esc(n.os || '未知系统')}${n.virt ? ' · ' + esc(n.virt) : ''} · ${n.cores || 0} 核</p></div>
           ${n.online ? '<span class="st on">在线</span>' : '<span class="st off">离线</span>'}
         </div>

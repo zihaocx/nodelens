@@ -24,7 +24,7 @@
 
     <section class="sec">
       <div class="sec-head">
-        <h3>节点</h3>
+        <h3>节点<span class="drag-hint">拖动行可以调整顺序</span></h3>
         <span class="desc" style="margin:0">每个节点一条服务端 token，安装脚本自带上报</span>
         <span class="sp"></span>
         <div class="row-flex">
@@ -100,6 +100,55 @@
 </main>
 
 <footer class="foot wrap">NodeLens · 开源自托管 VPS 探针</footer>
+
+<div class="modal" id="nodeModal">
+  <div class="box">
+    <h4>编辑节点</h4>
+    <div class="field">
+      <label>名称</label>
+      <input type="text" id="nmName" maxlength="64" placeholder="节点名称">
+    </div>
+    <div class="field">
+      <label>地区 / 旗帜</label>
+      <select id="nmCountry"><option value="">自动识别</option></select>
+      <div class="sub">默认按节点名推断（HK、东京、Los Angeles…），识别不准时可以在这里手动指定。</div>
+    </div>
+    <div class="acts">
+      <button class="btn ghost sm" data-close>取消</button>
+      <button class="btn sm" id="nmSave" style="background:var(--accent);border:none;color:#fff">保存</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="probeModal">
+  <div class="box">
+    <h4>编辑延迟目标</h4>
+    <div class="field">
+      <label>名称</label>
+      <input type="text" id="pmName" maxlength="48" placeholder="如 电信 / Cloudflare">
+    </div>
+    <div class="field">
+      <label>类型</label>
+      <select id="pmType">
+        <option value="icmp">ICMP (ping)</option>
+        <option value="tcp">TCP (端口连通)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>目标（域名 / IP）</label>
+      <input type="text" id="pmHost" placeholder="如 1.1.1.1 或 api.example.com">
+    </div>
+    <div class="field">
+      <label>端口（仅 TCP）</label>
+      <input type="number" id="pmPort" min="1" max="65535" placeholder="如 443">
+    </div>
+    <div class="acts">
+      <button class="btn ghost sm" data-close>取消</button>
+      <button class="btn sm" id="pmSave" style="background:var(--accent);border:none;color:#fff">保存</button>
+    </div>
+  </div>
+</div>
+
 <script src="/admin.js"></script>
 </body>
 </html>

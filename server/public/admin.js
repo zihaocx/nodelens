@@ -39,6 +39,11 @@
     return /[A-Za-z0-9]/.test(first) ? s.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() : first;
   };
 
+  /* 节点图标：识别出国家就显示国旗，否则退回首字母 */
+  const nodeIcon = (n) => (n.country
+    ? `<span class="ico" style="background:#fff;border:1px solid #e6e9ed;overflow:hidden;padding:0"><img src="/flags/${esc(n.country)}.svg" alt="${esc(n.country)}" style="width:100%;height:100%;object-fit:cover;display:block"></span>`
+    : `<span class="ico" style="background:${n.online ? '#2f6fed' : '#94a3b8'}">${esc(nodeIni(n.name))}</span>`);
+
   async function loadNodes() {
     const { nodes } = await api('/api/admin/nodes');
     const tb = $('#nodeTbl tbody');
@@ -47,10 +52,10 @@
       return;
     }
     tb.innerHTML = nodes.map((n) => `
-      <tr data-id="${n.id}">
+      <tr data-id="${n.id}" draggable="true">
         <td><div style="display:flex;align-items:center;gap:8px">
-          <span class="ico" style="background:${n.online ? '#2f6fed' : '#94a3b8'}">${esc(nodeIni(n.name))}</span>
-          <div><div style="font-weight:600">${esc(n.name)}</div><div style="color:#9aa3ad;font-size:11px">${esc(n.ip4 || '未上报')}</div></div>
+          ${nodeIcon(n)}
+          <div><div style="font-weight:600">${esc(n.name)}</div><div style="color:#9aa3ad;font-size:11px">${esc(n.ip4 || '—')}</div></div>
         </div></td>
         <td>${n.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>'}${n.enabled ? '' : ' <span class="badge">已禁用</span>'}</td>
         <td style="color:#5b6572">${esc(n.os || '—')}</td>
@@ -58,7 +63,7 @@
         <td style="text-align:right;white-space:nowrap">
           <button class="btn ghost sm" data-act="install" data-id="${n.id}">安装命令</button>
           <button class="btn ghost sm" data-act="toggle" data-id="${n.id}">${n.enabled ? '禁用' : '启用'}</button>
-          <button class="btn ghost sm" data-act="rename" data-id="${n.id}">改名</button>
+          <button class="btn ghost sm" data-act="rename" data-id="${n.id}">编辑</button>
           <button class="btn ghost sm" data-act="reset" data-id="${n.id}">重置 token</button>
           <button class="btn danger sm" data-act="del" data-id="${n.id}">删除</button>
         </td>
@@ -129,6 +134,139 @@
     if (!tcp) $('#pPort').value = '';
   }
 
+  /* ---------------- 弹窗 ---------------- */
+  let countryMap = {};
+  async function loadCountries() {
+    try { countryMap = (await api('/api/admin/countries')).countries || {}; } catch { countryMap = {}; }
+    const sel = $('#nmCountry');
+    if (!sel) return;
+    const opts = Object.entries(countryMap)
+      .sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'zh-CN'))
+      .map(([cc, name]) => `<option value="${cc}">${esc(name)}（${cc.toUpperCase()}）</option>`)
+      .join('');
+    sel.innerHTML = `<option value="">自动识别</option>${opts}`;
+  }
+  function closeModals() {
+    document.querySelectorAll('.modal.open').forEach((m) => m.classList.remove('open'));
+  }
+  function openModal(id) {
+    closeModals();
+    $('#' + id).classList.add('open');
+  }
+
+  let editingNode = null;
+  function openNodeEdit(node) {
+    editingNode = node;
+    $('#nmName').value = node.name || '';
+    $('#nmCountry').value = node.countryAuto ? '' : (node.country || '');
+    openModal('nodeModal');
+    setTimeout(() => $('#nmName').focus(), 30);
+  }
+
+  let editingProbe = null;
+  function syncEditPort() {
+    const tcp = $('#pmType').value === 'tcp';
+    $('#pmPort').disabled = !tcp;
+    if (!tcp) $('#pmPort').value = '';
+  }
+  function openProbeEdit(p) {
+    editingProbe = p;
+    $('#pmName').value = p.name || '';
+    $('#pmType').value = p.type === 'tcp' ? 'tcp' : 'icmp';
+    $('#pmHost').value = p.host || '';
+    $('#pmPort').value = p.type === 'tcp' ? p.port : '';
+    syncEditPort();
+    openModal('probeModal');
+    setTimeout(() => $('#pmName').focus(), 30);
+  }
+
+  $('#nmSave').addEventListener('click', async () => {
+    if (!editingNode) return;
+    const name = $('#nmName').value.trim();
+    if (!name) return alert('节点名称不能为空');
+    try {
+      await api(`/api/admin/nodes/${editingNode.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name, country: $('#nmCountry').value }),
+      });
+      closeModals();
+      await loadNodes();
+    } catch (err) { alert(err.message); }
+  });
+
+  $('#pmType').addEventListener('change', syncEditPort);
+  $('#pmSave').addEventListener('click', async () => {
+    if (!editingProbe) return;
+    const name = $('#pmName').value.trim();
+    const type = $('#pmType').value;
+    const host = $('#pmHost').value.trim();
+    const port = $('#pmPort').value.trim();
+    if (!name) return alert('请填写名称');
+    if (!host) return alert('请填写目标地址');
+    if (type === 'tcp' && !/^\d{1,5}$/.test(port)) return alert('TCP 目标需要填写 1-65535 的端口');
+    try {
+      await api(`/api/admin/probes/${editingProbe.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name, type, host, port: type === 'tcp' ? Number(port) : 0 }),
+      });
+      closeModals();
+      await loadProbes();
+    } catch (err) { alert(err.message); }
+  });
+
+  /* 点遮罩或取消按钮关闭 */
+  document.addEventListener('click', (e) => {
+    if (e.target.classList && e.target.classList.contains('modal')) closeModals();
+    if (e.target.closest('[data-close]')) closeModals();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModals(); });
+
+  /* 节点拖动排序 */
+  let dragId = null;
+  const rowsOf = () => [...document.querySelectorAll('#nodeTbl tbody tr[data-id]')];
+  function clearDragState() {
+    document.querySelectorAll('#nodeTbl tbody tr').forEach((tr) => tr.classList.remove('dragging', 'drag-over'));
+    dragId = null;
+  }
+  async function persistOrder() {
+    const ids = rowsOf().map((tr) => Number(tr.dataset.id)).filter(Boolean);
+    if (!ids.length) return;
+    try {
+      await api('/api/admin/nodes/order', { method: 'PATCH', body: JSON.stringify({ ids }) });
+    } catch (err) { alert(err.message); }
+    await loadNodes();
+  }
+  document.addEventListener('dragstart', (e) => {
+    const tr = e.target.closest('#nodeTbl tbody tr[data-id]');
+    if (!tr) return;
+    dragId = Number(tr.dataset.id);
+    tr.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', String(dragId)); } catch { /* ignore */ }
+  });
+  document.addEventListener('dragover', (e) => {
+    const tr = e.target.closest('#nodeTbl tbody tr[data-id]');
+    if (!tr || dragId == null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    document.querySelectorAll('#nodeTbl tbody tr.drag-over').forEach((x) => x.classList.remove('drag-over'));
+    if (Number(tr.dataset.id) !== dragId) tr.classList.add('drag-over');
+  });
+  document.addEventListener('drop', async (e) => {
+    const tr = e.target.closest('#nodeTbl tbody tr[data-id]');
+    if (!tr || dragId == null) return;
+    e.preventDefault();
+    const src = document.querySelector(`#nodeTbl tbody tr[data-id="${dragId}"]`);
+    if (src && src !== tr) {
+      const r = tr.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      tr.parentNode.insertBefore(src, after ? tr.nextSibling : tr);
+    }
+    clearDragState();
+    await persistOrder();
+  });
+  document.addEventListener('dragend', clearDragState);
+
   /* ---------------- 事件 ---------------- */
   document.addEventListener('click', async (e) => {
     const copyBtn = e.target.closest('[data-copy]');
@@ -156,8 +294,7 @@
           await api(`/api/admin/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !node.enabled }) });
           await loadNodes();
         } else if (btn.dataset.act === 'rename') {
-          const name = prompt('新的节点名称', node.name);
-          if (name && name.trim()) { await api(`/api/admin/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ name: name.trim() }) }); await loadNodes(); }
+          openNodeEdit(node);
         } else if (btn.dataset.act === 'del') {
           if (confirm(`删除节点「${node.name}」及其所有历史数据？`)) {
             await api(`/api/admin/nodes/${id}`, { method: 'DELETE' });
@@ -183,27 +320,7 @@
       if (!probe) return;
       try {
         if (pb.dataset.pact === 'edit') {
-          const name = prompt('名称（显示在面板上）', probe.name);
-          if (name == null) return;
-          const def = probe.type === 'tcp' ? `${probe.host}:${probe.port}` : probe.host;
-          const target = prompt(probe.type === 'tcp' ? '目标（host:端口）' : '目标（域名或 IP）', def);
-          if (target == null) return;
-          const body = {};
-          if (name.trim()) body.name = name.trim();
-          const t = target.trim();
-          if (t) {
-            if (probe.type === 'tcp') {
-              const m = t.match(/^(.*):(\d{1,5})$/);
-              if (!m) { alert('TCP 目标要写成 host:端口，例如 api.example.com:443'); return; }
-              body.host = m[1];
-              body.port = Number(m[2]);
-            } else {
-              body.host = t;
-            }
-          }
-          if (!Object.keys(body).length) return;
-          await api(`/api/admin/probes/${pid}`, { method: 'PATCH', body: JSON.stringify(body) });
-          await loadProbes();
+          openProbeEdit(probe);
         } else if (pb.dataset.pact === 'toggle') {
           await api(`/api/admin/probes/${pid}`, { method: 'PATCH', body: JSON.stringify({ enabled: !probe.enabled }) });
           await loadProbes();
@@ -283,7 +400,7 @@
   (async function boot() {
     const me = await api('/api/me');
     $('#who').textContent = me.username;
-    await Promise.all([loadNodes(), loadProbes(), loadUsers(), loadSettings()]);
+    await Promise.all([loadNodes(), loadProbes(), loadUsers(), loadSettings(), loadCountries()]);
     setInterval(() => { loadNodes().catch(() => {}); }, 20000);
   })();
 })();

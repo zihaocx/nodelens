@@ -7,6 +7,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, rollup, prune } = require('./db');
 const auth = require('./auth');
+const { guessCountry, COUNTRY_NAMES } = require('./country');
 
 const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -103,6 +104,8 @@ function nodeMeta(n) {
     memTotalMb: Math.round((n.mem_total_kb || 0) / 1024),
     diskTotalGb: Math.round((n.disk_total_kb || 0) / 1024 / 1024),
     ip4: n.ip4, ip6: n.ip6, enabled: !!n.enabled, lastSeen: n.last_seen, online,
+    country: n.country || guessCountry(n.name, n.ip4, n.timezone || ''),
+    countryAuto: !n.country,
     cpu: num(m.cpu), load1: num(m.load1), load5: num(m.load5), load15: num(m.load15),
     memUsedMb: Math.round(num(m.mem_used_kb) / 1024),
     swapUsedMb: Math.round(num(m.swap_used_kb) / 1024),
@@ -266,7 +269,7 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   nodeQ.meta.run(
     String(meta.os || ''), String(meta.kernel || ''), String(meta.virt || ''),
     String(meta.cpuModel || ''), int(meta.cores), mbToKb(meta.memTotalMb), gbToKb(meta.diskTotalGb),
-    String(meta.ip4 || ''), String(meta.ip6 || ''),
+    String(meta.ip4 || ''), String(meta.ip6 || ''), String(meta.timezone || meta.tz || '').slice(0, 64),
     String(meta.name || meta.hostname || '').slice(0, 64), node.id,
   );
 
@@ -440,12 +443,26 @@ route('GET', /^\/api\/admin\/nodes$/, async (req, res, _p, _b, ctx) => {
   json(res, 200, { nodes: list });
 });
 
+/* 国家/地区列表，给后台的下拉框用 */
+route('GET', /^\/api\/admin\/countries$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, { countries: COUNTRY_NAMES });
+});
+
 route('POST', /^\/api\/admin\/nodes$/, async (req, res, _p, body, ctx) => {
   if (!adminOnly(ctx, res)) return;
   const name = String(body.name || '').trim().slice(0, 64) || '新节点';
   const token = auth.newNodeToken();
   const info = nodeQ.ins.run(name, token, 0, now());
   json(res, 200, { ok: true, id: Number(info.lastInsertRowid), token });
+});
+
+route('PATCH', /^\/api\/admin\/nodes\/order$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const ids = Array.isArray(body.ids) ? body.ids.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0) : [];
+  if (!ids.length) return json(res, 400, { error: '缺少节点顺序' });
+  ids.forEach((id, i) => nodeQ.setSort.run((i + 1) * 10, id));
+  json(res, 200, { ok: true, count: ids.length });
 });
 
 route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx) => {
@@ -455,6 +472,11 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
   if (typeof body.name === 'string' && body.name.trim()) nodeQ.setName.run(body.name.trim().slice(0, 64), n.id);
   if (typeof body.enabled === 'boolean') nodeQ.setEnabled.run(body.enabled ? 1 : 0, n.id);
   if (Number.isFinite(Number(body.sort))) nodeQ.setSort.run(Number(body.sort), n.id);
+  if (typeof body.country === 'string') {
+    const c = body.country.trim().toLowerCase();
+    if (c && !/^[a-z]{2}$/.test(c)) return json(res, 400, { error: '国家代码应为两位字母，或留空自动识别' });
+    nodeQ.setCountry.run(c, n.id);
+  }
   if (body.resetToken) {
     const token = auth.newNodeToken();
     nodeQ.setToken.run(token, n.id);

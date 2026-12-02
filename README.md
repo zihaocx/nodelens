@@ -16,6 +16,8 @@
 - **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
 - **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令；账号管理；修改密码；数据保留天数与上报间隔
+- **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
+- **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
 - **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定
 - **存储**：SQLite 单文件（WAL），分钟级数据自动保留（默认 30 天）+ 日级聚合长期保留
 
@@ -91,6 +93,13 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 管理命令：`systemctl status|restart|stop nodelens-agent`、`journalctl -u nodelens-agent -f`。
 
+## 节点排序与旗帜
+
+- **拖拽排序**：后台节点表格的每一行都可以拖动（鼠标按住行首区域拖动），松手后顺序会立刻保存，仪表盘按同样顺序排列。没有前端框架，排序通过 `PATCH /api/admin/nodes/order` 一次写回。
+- **旗帜识别**：节点卡片/表格左侧的图标会自动变成国旗。识别顺序是：后台手动指定 → 节点名里的地区关键词（`HK`、`HKG`、`香港`、`东京`、`Tokyo`、`Los Angeles`、`SJC`、`法兰克福`…，也认 `hkg`/`nrt`/`sin` 这类机场代码）→ agent 上报的系统时区（`/etc/timezone`，如 `Europe/Berlin` 判为德国）→ 都没有时显示节点名首字母色块。
+- 想手动指定或覆盖：后台节点行 **编辑** → 「地区 / 旗帜」下拉选择，选「自动识别」则恢复按名字推断。对应 API 是 `PATCH /api/admin/nodes/:id { country: "hk" }`，传空字符串即恢复自动。
+- 旗帜 SVG 来自 [flag-icons](https://github.com/lipis/flag-icons)（MIT），按需放在 `server/public/flags/`，文件较多但都是几百字节。
+
 ## 网络延迟目标（ICMP / TCP）
 
 延迟监控的目标全部在 **后台 → 网络延迟** 里管理，没有单独的一套「内置线路」：首次启动会自动建好 电信 / 联通 / 移动 / 国际 四个 ICMP 目标，它们的名字和 IP 都只是普通的表记录，直接改即可。
@@ -104,7 +113,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 - 目标是全局的：新增/改名/换 IP 后，每个节点的 agent 会在 **5 分钟内**拉到新清单（`NL_PROBE_REFRESH` 可调），之后每轮上报都带一次探测结果。
 - 「网络延迟」页顶部是各目标平均延迟的总览曲线，下面每个目标一张卡（最低/平均/最高三条线），超时的点留空，能直接看出断线；整页共用一个时间范围切换。
-- 后台可以对任意目标 **编辑名称 / 目标地址**、停用（保留历史曲线）或删除（连同历史一起清理）。
+- 后台可以对任意目标 **编辑名称 / 目标地址**（弹窗里直接改，保存后下一个上报周期生效）、停用（保留历史曲线）或删除（连同历史一起清理）。
 - 探测失败/超时记为 `NULL`，不会污染平均值。
 - agent 侧可用 `NL_PROBES=0` 完全关闭探测功能（老 agent 不认识 `probes` 字段也没关系，服务端会忽略）。
 - 单次探测是串行的，目标很多（>20 个）时建议把上报间隔调大，避免一轮采集超过间隔。
@@ -127,7 +136,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 {
   "meta": { "name": "HK-HKG-01", "os": "Debian 12", "kernel": "6.1.0-18-amd64", "virt": "kvm",
             "cpuModel": "AMD EPYC 7B13", "cores": 2, "memTotalMb": 1966, "diskTotalGb": 29,
-            "ip4": "1.2.3.4", "ip6": "" },
+            "ip4": "1.2.3.4", "ip6": "", "timezone": "Asia/Hong_Kong" },
   "metrics": { "cpu": 28.7, "load1": 0.38, "load5": 0.29, "load15": 0.21,
                "memUsedMb": 742, "swapUsedMb": 0, "diskUsedGb": 6.79,
                "netRxKbps": 1890.4, "netTxKbps": 562.6,
@@ -144,6 +153,8 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 `probes` 里 `id` 是后台延迟目标的编号；`min/avg/max` 三值或单个 `latency` 都支持（单值会自动填成三值），`null` 表示这一轮探测失败。
 
 `netRxKbps` / `netTxKbps` 是瞬时速率（KB/s），`rxBytes` / `txBytes` 是网卡累计字节数（服务端做差分后求和，用于区间与月度流量统计）。
+
+`timezone` 可选，用于在节点名看不出地区时自动识别国旗（`/etc/timezone` 的内容，如 `Europe/Berlin`）。
 
 ## API
 
@@ -162,7 +173,9 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | GET/POST | `/api/admin/probes` | 延迟目标列表 / 新建 |
 | PATCH/DELETE | `/api/admin/probes/:id` | 启用停用 / 删除（含历史数据） |
 | GET/POST | `/api/admin/nodes` | 节点列表 / 新建 |
-| PATCH/DELETE | `/api/admin/nodes/:id` | 改名停用 / 删除（含 token 重置、禁用） |
+| PATCH | `/api/admin/nodes/order` | 拖动排序，body `{ids:[3,1,2]}` |
+| GET | `/api/admin/countries` | 国家代码与中文名（后台下拉框用） |
+| PATCH/DELETE | `/api/admin/nodes/:id` | 改名 / 停用 / 指定国家（`{country:"hk"}`，空串恢复自动）/ 删除（含 token 重置、禁用） |
 | GET/POST/DELETE | `/api/admin/users` | 账号管理 |
 | POST | `/api/admin/password` | 修改自己的密码 |
 | GET/PATCH | `/api/admin/settings` | 数据保留天数、上报间隔 |
@@ -174,8 +187,8 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 ```
 nodelens/
 ├── server/
-│   ├── src/{server.js,db.js,auth.js}
-│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js}
+│   ├── src/{server.js,db.js,auth.js,country.js}
+│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}
 ├── Dockerfile / docker-compose.yml

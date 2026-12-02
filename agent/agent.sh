@@ -111,6 +111,16 @@ virt_info() {
   fi
 }
 
+tz_name() {
+  if [ -r /etc/timezone ]; then
+    head -n1 /etc/timezone 2>/dev/null | tr -d '\r'; return
+  fi
+  if [ -L /etc/localtime ]; then
+    readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##'; return
+  fi
+  date +%Z 2>/dev/null || true
+}
+
 ip_addrs() {
   ip4=""; ip6=""
   if command -v ip >/dev/null 2>&1; then
@@ -288,11 +298,12 @@ report() {
   if [ "${NL_LATENCY:-0}" = "1" ]; then lat=$(probe_latency); fi
   fetch_probes
   probes=$(probe_results)
+  tz=$(tz_name)
 
-  meta=$(printf '{"name":"%s","os":"%s","kernel":"%s","virt":"%s","cpuModel":"%s","cores":%s,"memTotalMb":%s,"diskTotalGb":%s,"ip4":"%s","ip6":"%s"}' \
+  meta=$(printf '{"name":"%s","os":"%s","kernel":"%s","virt":"%s","cpuModel":"%s","cores":%s,"memTotalMb":%s,"diskTotalGb":%s,"ip4":"%s","ip6":"%s","timezone":"%s"}' \
     "$(json_escape "$name")" "$(json_escape "$os")" "$(json_escape "$kern")" "$(json_escape "$virt")" \
     "$(json_escape "$model")" "${cores:-1}" "${mem_total_mb:-0}" "${disk_total_gb:-0}" \
-    "$(json_escape "$ip4")" "$(json_escape "$ip6")")
+    "$(json_escape "$ip4")" "$(json_escape "$ip6")" "$(json_escape "$tz")")
 
   body=$(printf '{"meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
     "$meta" "${cpu:-0}" "${load1:-0}" "${load5:-0}" "${load15:-0}" "${mem_used_mb:-0}" "${mem_total_mb:-0}" "${swap_used_mb:-0}" \

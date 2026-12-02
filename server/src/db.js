@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS nodes (
   disk_total_kb INTEGER DEFAULT 0,
   ip4 TEXT DEFAULT '',
   ip6 TEXT DEFAULT '',
+  country TEXT NOT NULL DEFAULT '',
+  timezone TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
@@ -132,6 +134,13 @@ CREATE TABLE IF NOT EXISTS settings (
     }
   }
 }
+
+/* 旧库迁移：nodes 增加 country（手动指定的国家代码，空表示按名字自动推断） */
+{
+  const cols = db.prepare('PRAGMA table_info(nodes)').all().map((c) => c.name);
+  if (cols.length && !cols.includes('country')) db.exec("ALTER TABLE nodes ADD COLUMN country TEXT NOT NULL DEFAULT ''");
+  if (cols.length && !cols.includes('timezone')) db.exec("ALTER TABLE nodes ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+}
 function getSetting(k, def) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
   return row ? row.value : def;
@@ -173,8 +182,9 @@ const nodeQ = {
   setToken: db.prepare('UPDATE nodes SET token = ? WHERE id = ?'),
   setEnabled: db.prepare('UPDATE nodes SET enabled = ? WHERE id = ?'),
   setSort: db.prepare('UPDATE nodes SET sort = ? WHERE id = ?'),
+  setCountry: db.prepare('UPDATE nodes SET country = ? WHERE id = ?'),
   touch: db.prepare('UPDATE nodes SET last_seen = ? WHERE id = ?'),
-  meta: db.prepare(`UPDATE nodes SET os=?, kernel=?, virt=?, cpu_model=?, cpu_cores=?, mem_total_kb=?, disk_total_kb=?, ip4=?, ip6=?,
+  meta: db.prepare(`UPDATE nodes SET os=?, kernel=?, virt=?, cpu_model=?, cpu_cores=?, mem_total_kb=?, disk_total_kb=?, ip4=?, ip6=?, timezone=?,
       name=CASE WHEN name='' OR name='新节点' THEN ? ELSE name END WHERE id=?`),
 };
 
