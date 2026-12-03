@@ -533,12 +533,12 @@
     updateTopbar();
     await route();
 
-    /* 仪表盘 15s 刷新；详情页每 60s 刷新，避免图表频繁重绘 */
+    /* 仪表盘 5s 刷新（agent 默认 15s 上报一次），详情页每 60s 刷新，避免图表频繁重绘 */
     let tickCount = 0;
     setInterval(async () => {
       tickCount++;
       try {
-        if (state.node && tickCount % 4 !== 0) return;
+        if (state.node && tickCount % 12 !== 0) return;
         clearCache();
         await loadNodes();
         updateTopbar();
@@ -548,6 +548,6 @@
         state.node = fresh;
         await renderDetail();
       } catch (e) { /* 忽略瞬时错误 */ }
-    }, 15000);
+    }, 5000);
   })();
 })();

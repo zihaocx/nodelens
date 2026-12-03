@@ -110,8 +110,8 @@ function nodeMeta(n) {
     memUsedMb: Math.round(num(m.mem_used_kb) / 1024),
     swapUsedMb: Math.round(num(m.swap_used_kb) / 1024),
     diskUsedGb: +(num(m.disk_used_kb) / 1024 / 1024).toFixed(2),
-    netRxKbps: +(num(m.net_rx_bps) / 1024).toFixed(1),
-    netTxKbps: +(num(m.net_tx_bps) / 1024).toFixed(1),
+    netRxKbps: +(num(m.net_rx_bps) / 8192).toFixed(1),
+    netTxKbps: +(num(m.net_tx_bps) / 8192).toFixed(1),
     uptimeS: int(m.uptime_s),
     cpuP: +num(m.cpu).toFixed(1),
     memP: n.mem_total_kb ? +((num(m.mem_used_kb) / n.mem_total_kb) * 100).toFixed(1) : 0,
@@ -214,7 +214,12 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   }
   if (rxTotal > 0 || txTotal > 0) lastBytes.set(node.id, { rx: rxTotal, tx: txTotal });
 
-  const kbps = (v) => Math.round(num(v) * 1024); // KB/s → bit/s
+  /* 网速单位：agent v2 起上报 KB/s（字节）；老 agent 报的是 kbit/s，这里按版本换算成 bit/s 入库 */
+  const isV2 = int(body.agent) >= 2;
+  const kbps = (v) => {
+    const n = Math.max(0, num(v));
+    return Math.round(isV2 ? n * 8192 : n * 1024);
+  };
 
   metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
     memUsedKb, swapKb, diskUsedKb,
@@ -362,8 +367,8 @@ route('GET', /^\/api\/node\/(\d+)\/series$/, async (req, res, [id], _b, ctx, url
     memP: rows.map((r) => +((num(r.mem_used_kb) / memTotalKb) * 100).toFixed(1)),
     disk: rows.map((r) => +(num(r.disk_used_kb) / 1024 / 1024).toFixed(3)),
     diskP: rows.map((r) => +((num(r.disk_used_kb) / diskTotalKb) * 100).toFixed(1)),
-    rxKbps: rows.map((r) => +(num(r.net_rx_bps) / 1024).toFixed(1)),
-    txKbps: rows.map((r) => +(num(r.net_tx_bps) / 1024).toFixed(1)),
+    rxKbps: rows.map((r) => +(num(r.net_rx_bps) / 8192).toFixed(1)),
+    txKbps: rows.map((r) => +(num(r.net_tx_bps) / 8192).toFixed(1)),
     rxGb, txGb, rxCumGb, txCumGb,
     totals: { rxGb: +(accRx).toFixed(2), txGb: +(accTx).toFixed(2) },
     range: rangeKey,

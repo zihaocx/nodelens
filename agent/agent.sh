@@ -2,7 +2,7 @@
 # NodeLens agent —— 采集系统指标并上报
 # 由 install.sh 安装为 systemd / openrc 服务；也可手动调试：
 #   sh agent.sh --once        采集并上报一次，打印结果
-#   sh agent.sh              持续运行（默认 60 秒一轮）
+#   sh agent.sh              持续运行（默认 15 秒一轮，网速取 3 秒窗口的瞬时值）
 
 CONF_FILE="${NODELENS_CONF:-/etc/nodelens/agent.env}"
 STATE_DIR="${NODELENS_STATE:-/var/lib/nodelens}"
@@ -59,34 +59,34 @@ disk_info() {
   disk_total_gb=$(awk -v u="$used_kb" -v a="$avail_kb" 'BEGIN { printf "%.2f", (u + a) / 1048576 }')
 }
 
+net_sum() {
+  # 所有物理网卡的累计字节（排除回环 / 容器网桥 / 虚拟网卡，避免重复计数）
+  s_rx=0; s_tx=0
+  for d in /sys/class/net/*; do
+    [ -d "$d" ] || continue
+    case "${d##*/}" in
+      lo|docker*|br-*|veth*|virbr*|cni*|flannel*|kube*|dummy*|ifb*|tun*|tap*|wg*|tailscale*) continue ;;
+    esac
+    n=$(cat "$d/statistics/rx_bytes" 2>/dev/null || echo 0); s_rx=$((s_rx + ${n:-0}))
+    n=$(cat "$d/statistics/tx_bytes" 2>/dev/null || echo 0); s_tx=$((s_tx + ${n:-0}))
+  done
+  echo "$s_rx $s_tx"
+}
+
 net_info() {
-  # 累计字节
-  rx=0; tx=0
-  for f in /sys/class/net/*/statistics/rx_bytes; do
-    [ -f "$f" ] || continue
-    case "$f" in */lo/*) continue ;; esac
-    n=$(cat "$f" 2>/dev/null); rx=$((rx + ${n:-0}))
-  done
-  for f in /sys/class/net/*/statistics/tx_bytes; do
-    [ -f "$f" ] || continue
-    case "$f" in */lo/*) continue ;; esac
-    n=$(cat "$f" 2>/dev/null); tx=$((tx + ${n:-0}))
-  done
-  now=$(date +%s)
-  prev=""
-  [ -f "$STATE_DIR/net.state" ] && prev=$(cat "$STATE_DIR/net.state")
-  net_rx_kbps=0; net_tx_kbps=0
-  if [ -n "$prev" ]; then
-    set -- $prev
-    p_now=$1; p_rx=$2; p_tx=$3
-    dt=$((now - p_now))
-    [ "$dt" -gt 0 ] || dt=1
-    if [ "$rx" -ge "$p_rx" ] 2>/dev/null; then
-      net_rx_kbps=$(awk -v d="$((rx - p_rx))" -v t="$dt" 'BEGIN { printf "%.1f", d / t * 8 / 1024 }')
-      net_tx_kbps=$(awk -v d="$((tx - p_tx))" -v t="$dt" 'BEGIN { printf "%.1f", d / t * 8 / 1024 }')
-    fi
-  fi
-  printf '%s %s %s\n' "$now" "$rx" "$tx" > "$STATE_DIR/net.state"
+  # 采样一个很短的时间窗（默认 3 秒）算瞬时速率，单位 KB/s；
+  # 同时把累计字节 rx/tx 交给服务端，用于区间与月流量统计。
+  WIN="${NL_NET_WINDOW:-3}"
+  set -- $(net_sum)
+  r1=$1; t1=$2
+  sleep "$WIN"
+  set -- $(net_sum)
+  rx=$1; tx=$2
+  d_rx=$((rx - r1)); d_tx=$((tx - t1))
+  [ "$d_rx" -lt 0 ] && d_rx=0
+  [ "$d_tx" -lt 0 ] && d_tx=0
+  net_rx_kbps=$(awk -v d="$d_rx" -v t="$WIN" 'BEGIN { printf "%.1f", d / t / 1024 }')
+  net_tx_kbps=$(awk -v d="$d_tx" -v t="$WIN" 'BEGIN { printf "%.1f", d / t / 1024 }')
 }
 
 uptime_s() { awk '{print int($1)}' /proc/uptime; }
@@ -191,8 +191,11 @@ probe_latency() {
 
 # ---------- 自定义探针（后台定义，icmp / tcp） ----------
 PROBE_LIST="$STATE_DIR/probes.txt"     # 服务端下发的探针清单缓存
-PROBE_LIST_TS="$STATE_DIR/probes.ts"   # 上次拉取时间
-PROBE_REFRESH="${NL_PROBE_REFRESH:-300}"  # 清单刷新间隔（秒）
+PROBE_LIST_TS="$STATE_DIR/probes.ts"   # 清单上次拉取时间
+PROBE_RES="$STATE_DIR/probes.json"     # 上一轮的探测结果
+PROBE_RES_TS="$STATE_DIR/probes-result.ts"
+PROBE_REFRESH="${NL_PROBE_REFRESH:-300}"    # 清单刷新间隔（秒）
+PROBE_EVERY="${NL_PROBE_EVERY:-60}"         # 探测执行间隔（秒），比指标上报间隔慢
 
 ms_now() {
   # 输出毫秒时间戳；不支持 %N 的 date 返回 0
@@ -276,6 +279,23 @@ probe_results() {
   echo "[$out]"
 }
 
+probe_round() {
+  # 探测比指标上报慢：默认每 60 秒才真正 ping/tcp 一轮，其余轮次上报空数组
+  [ "${NL_PROBES:-1}" = "0" ] && { echo "[]"; return; }
+  now=$(date +%s)
+  last=0
+  [ -f "$PROBE_RES_TS" ] && last=$(cat "$PROBE_RES_TS" 2>/dev/null || echo 0)
+  if [ "$last" != "0" ] && [ $((now - last)) -lt "$PROBE_EVERY" ]; then
+    echo "[]"
+    return
+  fi
+  fetch_probes
+  res=$(probe_results)
+  printf '%s' "$res" > "$PROBE_RES" 2>/dev/null || true
+  echo "$now" > "$PROBE_RES_TS" 2>/dev/null || true
+  echo "$res"
+}
+
 # ---------- 上报 ----------
 report() {
   cpu=$(cpu_percent)
@@ -297,7 +317,7 @@ report() {
   # 内置四线路现在由后台下发的 ICMP 探针负责，老式 latency 上报默认关闭（NL_LATENCY=1 可打开）
   if [ "${NL_LATENCY:-0}" = "1" ]; then lat=$(probe_latency); fi
   fetch_probes
-  probes=$(probe_results)
+  probes=$(probe_round)
   tz=$(tz_name)
 
   meta=$(printf '{"name":"%s","os":"%s","kernel":"%s","virt":"%s","cpuModel":"%s","cores":%s,"memTotalMb":%s,"diskTotalGb":%s,"ip4":"%s","ip6":"%s","timezone":"%s"}' \
@@ -305,7 +325,7 @@ report() {
     "$(json_escape "$model")" "${cores:-1}" "${mem_total_mb:-0}" "${disk_total_gb:-0}" \
     "$(json_escape "$ip4")" "$(json_escape "$ip6")" "$(json_escape "$tz")")
 
-  body=$(printf '{"meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
+  body=$(printf '{"agent":2,"meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
     "$meta" "${cpu:-0}" "${load1:-0}" "${load5:-0}" "${load15:-0}" "${mem_used_mb:-0}" "${mem_total_mb:-0}" "${swap_used_mb:-0}" \
     "${disk_used_gb:-0}" "${disk_total_gb:-0}" "${net_rx_kbps:-0}" "${net_tx_kbps:-0}" "${rx:-0}" "${tx:-0}" "${uptime:-0}" "$lat" "${probes:-[]}")
 
@@ -330,10 +350,15 @@ case "${1:-}" in
     report && log "已上报一次"
     ;;
   *)
-    log "启动，server=$SERVER"
+    log "启动，server=$SERVER，间隔 ${NL_INTERVAL:-15}s"
     while true; do
+      t0=$(date +%s)
       report || true
-      sleep "${NL_INTERVAL:-60}"
+      # 固定节奏：把这轮采集耗时从等待时间里扣掉，保证每 NL_INTERVAL 秒上报一次
+      took=$(( $(date +%s) - t0 ))
+      gap=$(( ${NL_INTERVAL:-15} - took ))
+      [ "$gap" -lt 1 ] && gap=1
+      sleep "$gap"
     done
     ;;
 esac

@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
     --interval=*) INTERVAL="${1#*=}"; shift ;;
     --no-probes) NO_PROBES=1; shift ;;
     -h|--help)
-      echo "用法: install.sh --token <节点token> --server <面板地址> [--interval 60] [--no-probes]"; exit 0 ;;
+      echo "用法: install.sh --token <节点token> --server <面板地址> [--interval 15] [--no-probes]"; exit 0 ;;
     *) shift ;;
   esac
 done
@@ -135,7 +135,7 @@ EOF
 fi
 
 echo "==> 立即上报一次做验证"
-/bin/sh "$BIN" --once || echo "首次上报失败，服务会继续重试（每 60 秒）" >&2
+/bin/sh "$BIN" --once || echo "首次上报失败，服务会继续重试（默认每 15 秒）" >&2
 
 cat <<EOF
 

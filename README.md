@@ -112,9 +112,12 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 常用参数：
 
 ```bash
---interval 60          # 上报间隔（秒）
+--interval 15          # 上报间隔（秒，默认 15）
 --no-probes            # 关闭探测（不再 ping/连目标）
 ```
+
+> 实时网速：agent 每轮会单独采样一个 3 秒的时间窗（`NL_NET_WINDOW` 可调）算瞬时速率，所以卡片上的「下行/上行」是**当前几秒**的速度，不是整轮的平均值。面板每 5 秒拉一次数据。
+> 已经装过 agent 的机器想升级到这个行为，重跑一遍安装命令即可（脚本会覆盖 `/opt/nodelens-agent` 并重启服务），配置里的 token 不会变。
 
 管理命令：`systemctl status|restart|stop nodelens-agent`、`journalctl -u nodelens-agent -f`。
 
@@ -136,7 +139,8 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ![latency](docs/screenshot-latency.png)
 
-- 目标是全局的：新增/改名/换 IP 后，每个节点的 agent 会在 **5 分钟内**拉到新清单（`NL_PROBE_REFRESH` 可调），之后每轮上报都带一次探测结果。
+- 目标是全局的：新增/改名/换 IP 后，每个节点的 agent 会在 **5 分钟内**拉到新清单（`NL_PROBE_REFRESH` 可调）。
+- 探测比指标上报慢：默认每 **60 秒**才真正 ping/连一轮（`NL_PROBE_EVERY` 可调），中间的轮次不上报探测结果，避免目标多时把一轮采集拖长。
 - 「网络延迟」页顶部是各目标平均延迟的总览曲线，下面每个目标一张卡（最低/平均/最高三条线），超时的点留空，能直接看出断线；整页共用一个时间范围切换。
 - 后台可以对任意目标 **编辑名称 / 目标地址**（弹窗里直接改，保存后下一个上报周期生效）、停用（保留历史曲线）或删除（连同历史一起清理）。
 - 探测失败/超时记为 `NULL`，不会污染平均值。
@@ -159,6 +163,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 ```json
 {
+  "agent": 2,
   "meta": { "name": "HK-HKG-01", "os": "Debian 12", "kernel": "6.1.0-18-amd64", "virt": "kvm",
             "cpuModel": "AMD EPYC 7B13", "cores": 2, "memTotalMb": 1966, "diskTotalGb": 29,
             "ip4": "1.2.3.4", "ip6": "", "timezone": "Asia/Hong_Kong" },
@@ -177,7 +182,9 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 `probes` 里 `id` 是后台延迟目标的编号；`min/avg/max` 三值或单个 `latency` 都支持（单值会自动填成三值），`null` 表示这一轮探测失败。
 
-`netRxKbps` / `netTxKbps` 是瞬时速率（KB/s），`rxBytes` / `txBytes` 是网卡累计字节数（服务端做差分后求和，用于区间与月度流量统计）。
+`netRxKbps` / `netTxKbps` 是瞬时速率（KB/s，每秒字节数），`rxBytes` / `txBytes` 是网卡累计字节数（服务端做差分后求和，用于区间与月度流量统计）。
+
+`agent` 字段标记上报协议版本：`2` 表示网速用 KB/s（当前 agent）。不带这个字段的旧 agent 上报的是 **kbit/s**，服务端会自动按旧协议换算，历史数据仍然一致，升级服务器不需要动旧 agent——但想要实时网速，还是要把 agent 也更新一遍。
 
 `timezone` 可选，用于在节点名看不出地区时自动识别国旗（`/etc/timezone` 的内容，如 `Europe/Berlin`）。
 
