@@ -183,6 +183,17 @@ route('GET', /^\/api\/me$/, async (req, res, _p, _b, ctx) => {
  *         probes:[{id,latency|min,avg,max}, ...] }  各延迟目标的探测结果
  * 也兼容早期的扁平格式。 */
 const lastBytes = new Map();
+const droppedAt = new Map();
+const LOOSE_CAP = 200 * 1024 * 1024; /* 最小放行量：瞬时速率很低时也允许 200MB 的间隔增量 */
+
+/* 丢弃明显不合理的流量增量时，每个节点每分钟只打一条日志 */
+function dropCount(node, kind, bytes) {
+  const key = `${node.id}:${kind}`;
+  const now = Date.now();
+  if ((droppedAt.get(key) || 0) > now - 60000) return;
+  droppedAt.set(key, now);
+  console.log(`[ingest] 丢弃异常流量增量 ${node.name || node.id} ${kind} ${(bytes / 1024 ** 3).toFixed(2)} GB（疑似多台机器共用 token 或计数器重置）`);
+}
 
 /* 从请求头取节点（Bearer token），供上报与延迟目标清单复用 */
 function nodeFromReq(req) {
@@ -208,27 +219,54 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   const swapKb = isNested ? mbToKb(m.swapUsedMb) : Math.max(0, int(m.swap_used_kb));
   const diskUsedKb = isNested ? gbToKb(m.diskUsedGb) : Math.max(0, int(m.disk_used_kb));
 
-  /* 流量：agent 上报累计字节，这里换算成增量后入库，便于区间/月度求和 */
-  const rxTotal = Math.max(0, int(m.rxBytes));
-  const txTotal = Math.max(0, int(m.txBytes));
-  let rxDelta = 0, txDelta = 0;
-  const prev = lastBytes.get(node.id);
-  if (prev) {
-    if (rxTotal >= prev.rx) rxDelta = rxTotal - prev.rx;
-    if (txTotal >= prev.tx) txDelta = txTotal - prev.tx;
-  }
-  if (rxTotal > 0 || txTotal > 0) lastBytes.set(node.id, { rx: rxTotal, tx: txTotal });
-
   /* 网速单位：agent v2 起上报 KB/s（字节）；老 agent 报的是 kbit/s，这里按版本换算成 bit/s 入库 */
   const isV2 = int(body.agent) >= 2;
   const kbps = (v) => {
     const n = Math.max(0, num(v));
     return Math.round(isV2 ? n * 8192 : n * 1024);
   };
+  const netRxBps = kbps(m.netRxKbps);
+  const netTxBps = kbps(m.netTxKbps);
+
+  /* 流量：agent 上报累计字节，这里换算成增量后入库，便于区间/月度求和。
+     同一 token 被两台机器（或两个 agent 进程）交替上报时，差分会把两台机器的
+     累计值差当成一次流量（曾出现每次 12.69 GB、两天 18 TB 的假数据），
+     因此用「瞬时速率 × 间隔」做上限，明显不合理的差额直接丢弃；
+     累计值变小视为计数器重置（重启），本次增量记 0 并以新值重新起算。 */
+  const rxTotal = Math.max(0, int(m.rxBytes));
+  const txTotal = Math.max(0, int(m.txBytes));
+  let rxDelta = 0, txDelta = 0;
+  const prev = lastBytes.get(node.id);
+  const span = prev ? Math.max(1, ts - prev.ts) : 0;
+  const capOf = (bps) => Math.max(LOOSE_CAP, Math.round((bps / 8) * span * 4));
+  if (prev) {
+    if (rxTotal >= prev.rx) {
+      const d = rxTotal - prev.rx;
+      if (d <= capOf(netRxBps)) rxDelta = d;
+      else dropCount(node, 'rx', d);
+    } else {
+      dropCount(node, 'rx-reset', prev.rx - rxTotal);
+    }
+    if (txTotal >= prev.tx) {
+      const d = txTotal - prev.tx;
+      if (d <= capOf(netTxBps)) txDelta = d;
+      else dropCount(node, 'tx', d);
+    } else {
+      dropCount(node, 'tx-reset', prev.tx - txTotal);
+    }
+  }
+  if (rxTotal > 0 || txTotal > 0) {
+    /* 水位线只前进不后退：避免两台机器交替上报时来回放大 */
+    lastBytes.set(node.id, {
+      rx: prev ? Math.max(prev.rx, rxTotal) : rxTotal,
+      tx: prev ? Math.max(prev.tx, txTotal) : txTotal,
+      ts,
+    });
+  }
 
   metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
     memUsedKb, swapKb, diskUsedKb,
-    kbps(m.netRxKbps), kbps(m.netTxKbps), rxDelta, txDelta, int(m.uptimeS));
+    netRxBps, netTxBps, rxDelta, txDelta, int(m.uptimeS));
 
   /* 老 agent 报上来的 latency[{net,min,avg,max}]：按名字归到同名延迟目标上
      （内置的 电信/联通/移动/国际 现在也是普通目标），找不到同名目标就忽略 */
