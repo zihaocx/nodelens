@@ -66,7 +66,10 @@ button{font:inherit}
 .dhead .sub{color:var(--muted);font-size:11.5px}
 .dhead .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .chip{font-size:11px;color:#556;background:#f5f7f9;border:1px solid var(--line);padding:3px 8px;border-radius:6px;font-variant-numeric:tabular-nums}
-.tabs{display:flex;gap:2px;border-bottom:1px solid #dfe3e8;margin-bottom:16px;overflow:auto}
+.tabs{display:flex;gap:2px;border-bottom:1px solid #dfe3e8;margin-bottom:16px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.tabs::-webkit-scrollbar{height:6px}
+.tabs::-webkit-scrollbar-thumb{background:rgba(16,24,40,.18);border-radius:3px}
+.tabs::-webkit-scrollbar-track{background:transparent}
 .tab{font-size:12.5px;padding:8px 18px;color:var(--muted);cursor:pointer;border:1px solid transparent;border-bottom:none;border-radius:6px 6px 0 0;background:transparent;margin-bottom:-1px;white-space:nowrap}
 .tab:hover{color:var(--txt)}
 .tab.on{background:#fff;border-color:#dfe3e8;color:var(--txt);font-weight:650}
