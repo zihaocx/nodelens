@@ -181,21 +181,16 @@ table.tbl code{background:#f5f7f9;border:1px solid var(--line);border-radius:5px
 .drag-hint{font-size:11px;color:#9aa3ad;margin-left:8px;font-weight:400}
 
 /* ---- 澹佺焊涓庢瘺鐜荤拑锛堝悗鍙板彲寮€鍏筹紝閫忔槑搴﹀彲璋冿級 ---- */
+/* 壁纸画在 body 上、随内容滚动（不用 background-attachment:fixed）：
+   Chromium 下「固定背景 + 子元素 backdrop-filter」在重绘时会出现白色闪块，改成 scroll 就不会了 */
 body.has-wall{
-  background-image:var(--wall);
+  background-color:var(--bg);
+  min-height:100vh;
+  background-image:linear-gradient(180deg,rgba(244,246,248,.30),rgba(244,246,248,.46)),var(--wall);
   background-size:cover;
-  background-position:center center;
-  background-attachment:fixed;
+  background-position:center top;
   background-repeat:no-repeat;
-}
-/* 澹佺焊涓婂帇涓€灞傝杽闆撅紝淇濊瘉娴呰壊鍗＄墖涓婄殑鏂囧瓧鍙 */
-body.has-wall::before{
-  content:"";
-  position:fixed;
-  inset:0;
-  z-index:-1;
-  pointer-events:none;
-  background:linear-gradient(180deg,rgba(244,246,248,.30),rgba(244,246,248,.46));
+  background-attachment:scroll;
 }
 body.glass .kpi,
 body.glass .card,

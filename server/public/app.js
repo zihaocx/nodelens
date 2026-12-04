@@ -132,8 +132,34 @@
     return data;
   }
 
+  /* 仪表盘：结构只建一次，刷新只改文字和进度条宽度。
+     整块 innerHTML 重建会让毛玻璃（backdrop-filter）图层被销毁再创建，
+     Chromium 下每 5 秒刷新时会闪一下白块——这里改成原地更新。 */
+  const DASH = { key: '', cards: new Map(), kpi: null };
+  const dashKey = (list) => list.map((n) => n.id + ':' + n.name).join('|');
+
+  function cardRefs(el) {
+    const bars = [...el.querySelectorAll('.bars .bar-row')];
+    const foot = [...el.querySelectorAll('.cfoot > span')];
+    return {
+      el,
+      status: el.querySelector('.st'),
+      bars: bars.map((r) => ({ i: r.querySelector('.track i'), v: r.querySelector('.v') })),
+      rx: foot[0], tx: foot[1], load: foot[2], sp: foot[3],
+    };
+  }
+
   function renderDash() {
     const list = state.nodes;
+
+    /* 节点数量、顺序、名字都没变，且卡片还挂在文档上 → 原地更新，不重建 DOM
+       （从详情页返回时旧卡片已被 innerHTML 冲掉，isConnected 会变 false，走重建） */
+    const alive = DASH.cards.size === list.length && list.every((n) => {
+      const r = DASH.cards.get(n.id);
+      return r && r.el.isConnected;
+    });
+    if (list.length && DASH.key === dashKey(list) && alive) { updateDash(); return; }
+
     const online = list.filter((n) => n.online).length;
     const rx = list.reduce((s, n) => s + (n.netRxKbps || 0), 0);
     const tx = list.reduce((s, n) => s + (n.netTxKbps || 0), 0);
@@ -172,13 +198,62 @@
 
     $('#app').innerHTML = `
       <section class="strip">
-        <div class="kpi"><span>节点总数</span><strong>${list.length}<small>台</small></strong></div>
-        <div class="kpi"><span>在线 / 全部</span><strong>${online}<small>/ ${list.length}</small></strong></div>
-        <div class="kpi"><span>实时下行合计</span><strong>${fmtSpeed(rx)}</strong></div>
-        <div class="kpi"><span>实时上行合计</span><strong>${fmtSpeed(tx)}</strong></div>
-        <div class="kpi"><span>近 30 天流量</span><strong>${fmtGb(trafficTotal)}</strong></div>
+        <div class="kpi"><span>节点总数</span><strong id="kpi-total">0<small>台</small></strong></div>
+        <div class="kpi"><span>在线 / 全部</span><strong id="kpi-online">0<small>/ 0</small></strong></div>
+        <div class="kpi"><span>实时下行合计</span><strong id="kpi-rx">—</strong></div>
+        <div class="kpi"><span>实时上行合计</span><strong id="kpi-tx">—</strong></div>
+        <div class="kpi"><span>近 30 天流量</span><strong id="kpi-traffic">—</strong></div>
       </section>
       ${list.length ? `<section class="grid">${cards}</section>` : empty}`;
+
+    DASH.key = dashKey(list);
+    DASH.cards = new Map([...$('#app').querySelectorAll('.card')].map((el) => [Number(el.dataset.id), cardRefs(el)]));
+    DASH.kpi = {
+      total: $('#kpi-total'), online: $('#kpi-online'),
+      rx: $('#kpi-rx'), tx: $('#kpi-tx'), traffic: $('#kpi-traffic'),
+    };
+    updateDash();
+  }
+
+  function updateDash() {
+    const list = state.nodes;
+    const online = list.filter((n) => n.online).length;
+    const rx = list.reduce((s, n) => s + (n.netRxKbps || 0), 0);
+    const tx = list.reduce((s, n) => s + (n.netTxKbps || 0), 0);
+    const trafficTotal = list.reduce((s, n) => s + (n.monthRxGb || 0) + (n.monthTxGb || 0), 0);
+
+    if (DASH.kpi) {
+      DASH.kpi.total.innerHTML = `${list.length}<small>台</small>`;
+      DASH.kpi.online.innerHTML = `${online}<small>/ ${list.length}</small>`;
+      DASH.kpi.rx.textContent = fmtSpeed(rx);
+      DASH.kpi.tx.textContent = fmtSpeed(tx);
+      DASH.kpi.traffic.textContent = fmtGb(trafficTotal);
+    }
+
+    const clamp = (p) => Math.max(0, Math.min(100, p || 0));
+    for (const n of list) {
+      const r = DASH.cards.get(n.id);
+      if (!r) continue;
+      r.el.classList.toggle('off', !n.online);
+      if (r.status) {
+        r.status.className = 'st ' + (n.online ? 'on' : 'off');
+        r.status.textContent = n.online ? '在线' : '离线';
+      }
+      const setBar = (i, p, val) => {
+        const b = r.bars[i];
+        if (!b) return;
+        b.i.className = p > 90 ? 'bad' : p > 75 ? 'warn' : '';
+        b.i.style.width = clamp(p) + '%';
+        b.v.textContent = val;
+      };
+      setBar(0, n.cpuP, (n.cpuP || 0).toFixed(0) + '%');
+      setBar(1, n.memP, n.memUsedMb + '/' + n.memTotalMb + ' MB');
+      setBar(2, n.diskP, (n.diskUsedGb || 0).toFixed(0) + '/' + n.diskTotalGb + ' GB');
+      if (r.rx) r.rx.textContent = '↓ ' + (n.online ? fmtSpeed(n.netRxKbps) : '—');
+      if (r.tx) r.tx.textContent = '↑ ' + (n.online ? fmtSpeed(n.netTxKbps) : '—');
+      if (r.load) r.load.textContent = '负载 ' + (n.online ? (n.load1 || 0).toFixed(2) : '—');
+      if (r.sp) r.sp.textContent = n.online ? '已运行 ' + fmtUptime(n.uptimeS) : '最后在线 ' + timeAgo(n.lastSeen);
+    }
 
     updateTopbar();
   }
