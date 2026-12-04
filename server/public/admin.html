@@ -85,6 +85,28 @@
     </section>
 
     <section class="sec">
+      <div class="sec-head"><h3>外观</h3></div>
+      <div class="row-flex" style="margin-bottom:12px">
+        <label style="font-size:12px;color:var(--muted)">壁纸图片链接</label>
+        <input type="text" id="wallUrl" placeholder="https://图床/photo.jpg，或 /wallpaper-demo.jpg（面板自带示例）" style="flex:1 1 320px;min-width:220px">
+        <div class="wall-preview" id="wallPreview" title="壁纸预览"></div>
+      </div>
+      <div class="sub" style="font-size:11.5px;color:var(--muted);margin:-4px 0 10px">
+        留空则使用默认浅灰背景；也可以填面板自带示例 <code>/wallpaper-demo.jpg</code>。图床图片记得允许外链。
+      </div>
+      <div class="row-flex">
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="glassOn"> 卡片毛玻璃效果</label>
+        <div class="range-wrap">
+          <label style="font-size:12px;color:var(--muted)">透明度</label>
+          <input type="range" id="glassOpacity" min="10" max="100" step="1" value="55" disabled>
+          <span class="val" id="glassVal">55%</span>
+        </div>
+        <button class="btn ghost sm" id="saveAppearance" style="height:34px">保存外观</button>
+        <span id="appMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+    </section>
+
+    <section class="sec">
       <div class="sec-head"><h3>系统设置</h3></div>
       <div class="row-flex">
         <label style="font-size:12px;color:var(--muted)">数据保留（天）</label>

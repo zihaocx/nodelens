@@ -19,6 +19,7 @@
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
 - **公开面板 + 后台分离**：默认访客免登录即可看仪表盘和各类曲线（只读），右上角点「登录」才进后台；后台「系统设置」里可以关掉公开访问
+- **外观自定义**：后台「外观」里填一张图床图片链接就是壁纸（也支持面板内 `/wallpaper-demo.jpg` 这种相对路径，留空恢复默认），卡片毛玻璃效果可开关、透明度 10%–100% 可调，访客同样生效
 - **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定；密码存在数据库里，更新版本不会变
 - **存储**：SQLite 单文件（WAL），分钟级数据自动保留（默认 30 天）+ 日级聚合长期保留
 
@@ -36,6 +37,10 @@
 后台 · 延迟目标管理：
 
 ![admin](docs/admin-probes.png)
+
+壁纸 + 毛玻璃（后台「外观」里配置，访客也生效）：
+
+![wallpaper](docs/screenshot-wallpaper.png)
 
 ## 快速开始
 
@@ -151,6 +156,23 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ![admin probes](docs/admin-probes.png)
 
+## 外观：壁纸与毛玻璃
+
+后台 →「外观」：
+
+| 设置 | 说明 |
+| --- | --- |
+| 壁纸图片链接 | 图片地址，支持 `https://…` 图床链接，也支持面板内的相对路径（如 `/wallpaper-demo.jpg`）。留空 = 默认浅灰背景 |
+| 卡片毛玻璃效果 | 打开后仪表盘与详情页的卡片/图表/信息面板变成半透明 + 背景模糊 |
+| 透明度 | 卡片底色透明度，10%（几乎透到壁纸）~100%（纯白不透明），默认 55% |
+
+- 这两个值是全局的，存在数据库 `settings` 表里，**访客也能看到**（走公开接口 `GET /api/config`），所以不需要登录就能带壁纸浏览。
+- 壁纸用的是 `background-attachment: fixed`，列表滚动时图片不跟着动；详情页顶部标题栏、Tab 条、右上角状态 chip 也会自动玻璃化，避免文字压在图上看不清。
+- 面板自带一张示例壁纸 `/wallpaper-demo.jpg`（1920×1080，49 KB，可直接拿来试效果），想换成自己的图最省事的做法是传到图床再填链接；也可以把图片放进 `server/public/` 后用 `/文件名` 引用（Docker 部署时用 `docker cp` 拷进容器）。
+- 图床记得开外链；如果图片被防盗链挡住，卡片会退回默认浅色底，文字依然可读。
+- 想用代码改：`PATCH /api/admin/settings`，body 里带 `wallpaperUrl` / `glass` / `glassOpacity`。
+
+
 ## 工作原理
 
 ```
@@ -195,6 +217,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | POST | `/api/login` | `{username,password}`，成功下发 `HttpOnly` 会话 Cookie |
 | POST | `/api/logout` | 注销 |
 | GET | `/api/me` | 当前登录用户 |
+| GET | `/api/config` | 公开配置：`publicAccess`、`wallpaperUrl`、`glass`、`glassOpacity`（访客可读） |
 | POST | `/api/ingest` | agent 上报（Bearer node token，无需登录） |
 | GET | `/api/nodes` | 节点列表与最新指标 |
 | GET | `/api/node/:id` | 单节点详情 |
@@ -220,7 +243,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 nodelens/
 ├── server/
 │   ├── src/{server.js,db.js,auth.js,country.js}
-│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/}
+│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/,wallpaper-demo.jpg}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}
 ├── Dockerfile / docker-compose.yml

@@ -96,8 +96,22 @@
   async function loadSettings() {
     const s = await api('/api/admin/settings');
     $('#retention').value = s.retentionDays;
-  $('#publicAccess').checked = s.publicAccess !== false;
+    $('#publicAccess').checked = s.publicAccess !== false;
     $('#interval').value = s.interval;
+
+    /* 外观：壁纸 + 毛玻璃 */
+    $('#wallUrl').value = s.wallpaperUrl || '';
+    setWallPreview(s.wallpaperUrl || '');
+    $('#glassOn').checked = !!s.glass;
+    const op = Number(s.glassOpacity) || 55;
+    $('#glassOpacity').value = op;
+    $('#glassOpacity').disabled = !s.glass;
+    $('#glassVal').textContent = op + '%';
+  }
+
+  function setWallPreview(url) {
+    const box = $('#wallPreview');
+    box.style.backgroundImage = url ? `url("${url.replace(/"/g, '%22')}")` : '';
   }
 
   /* ---------------- 网络延迟目标 ---------------- */
@@ -389,6 +403,36 @@
       });
       toast($('#setMsg'), '已保存（上报间隔对下一次上报生效）');
     } catch (err) { toast($('#setMsg'), err.message, false); }
+  });
+
+  /* 外观：壁纸链接 / 毛玻璃开关 / 透明度 */
+  $('#glassOn').addEventListener('change', () => {
+    $('#glassOpacity').disabled = !$('#glassOn').checked;
+  });
+  $('#glassOpacity').addEventListener('input', () => {
+    $('#glassVal').textContent = $('#glassOpacity').value + '%';
+  });
+  const isWallUrl = (u) => !u || /^https?:\/\//i.test(u) || /^\/[^/]/.test(u);
+  let wallTimer = null;
+  $('#wallUrl').addEventListener('input', () => {
+    clearTimeout(wallTimer);
+    const v = $('#wallUrl').value.trim();
+    wallTimer = setTimeout(() => setWallPreview(isWallUrl(v) ? v : ''), 300);
+  });
+  $('#saveAppearance').addEventListener('click', async () => {
+    const url = $('#wallUrl').value.trim();
+    if (url && !isWallUrl(url)) return toast($('#appMsg'), '壁纸链接要是 http(s) 地址，或以 / 开头的面板内路径', false);
+    try {
+      await api('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          wallpaperUrl: url,
+          glass: $('#glassOn').checked,
+          glassOpacity: Number($('#glassOpacity').value),
+        }),
+      });
+      toast($('#appMsg'), '已保存，打开面板即可看到效果');
+    } catch (err) { toast($('#appMsg'), err.message, false); }
   });
 
   $('#logout').addEventListener('click', async () => {

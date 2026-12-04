@@ -280,6 +280,14 @@
     };
   }
 
+  /* 图表库没加载时给一句人话，而不是 "echarts is not defined" */
+  function chartErr(err) {
+    if (typeof echarts === 'undefined' || /echarts is not defined/.test(String(err && err.message))) {
+      return '图表库没加载出来：需要能访问 cdn.jsdelivr.net，或把 echarts.min.js 放到面板的 /echarts.min.js。';
+    }
+    return esc(err && err.message ? err.message : '图表渲染失败');
+  }
+
   async function paintCard(id) {
     const el = document.getElementById('cv-' + id);
     if (!el) return;
@@ -299,7 +307,7 @@
       ch.setOption(opt);
       state.charts[id] = ch;
     } catch (err) {
-      el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+      el.innerHTML = `<div class="empty">${chartErr(err)}</div>`;
     }
   }
 
@@ -517,10 +525,33 @@
     Object.values(state.charts).forEach((c) => { try { c.resize(); } catch (e) { /* ignore */ } });
   });
 
+  /* ================= 外观：壁纸与毛玻璃 ================= */
+  function applyAppearance(cfg) {
+    const root = document.documentElement;
+    const wall = (cfg && cfg.wallpaperUrl) || '';
+    document.body.classList.toggle('has-wall', !!wall);
+    if (wall) root.style.setProperty('--wall', `url("${wall.replace(/"/g, '%22')}")`);
+    else root.style.removeProperty('--wall');
+
+    const on = !!(cfg && cfg.glass);
+    document.body.classList.toggle('glass', on);
+    if (on) {
+      const alpha = Math.min(100, Math.max(10, Number(cfg.glassOpacity) || 55)) / 100;
+      root.style.setProperty('--card', `rgba(255,255,255,${alpha.toFixed(2)})`);
+      root.style.setProperty('--glass-alpha', alpha.toFixed(2));
+    } else {
+      root.style.removeProperty('--card');
+      root.style.removeProperty('--glass-alpha');
+    }
+  }
+
   /* ================= 启动 ================= */
   (async function boot() {
     let me = { authenticated: false };
     try { me = await api('/api/me'); } catch { /* 忽略 */ }
+    let cfg = {};
+    try { cfg = await api('/api/config'); } catch { /* 忽略 */ }
+    applyAppearance(cfg);
     renderUserbox(me);
 
     if (!me.authenticated && me.publicAccess === false) {

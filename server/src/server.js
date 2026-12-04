@@ -60,6 +60,11 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
   '.sh': 'text/x-shellscript; charset=utf-8',
@@ -625,6 +630,27 @@ route('POST', /^\/api\/admin\/password$/, async (req, res, _p, body, ctx) => {
   json(res, 200, { ok: true });
 });
 
+/* 外观设置：壁纸与毛玻璃，访客也要能看到，所以单独开一个公开接口 */
+const isWallUrl = (u) => !u || /^https?:\/\//i.test(u) || /^\/[^/]/.test(u);
+const wallpaperUrl = () => {
+  const u = String(getSetting('wallpaperUrl', '') || '').trim();
+  return isWallUrl(u) && u.length <= 2000 ? u : '';
+};
+const glassOn = () => getSetting('glass', '0') === '1';
+const glassOpacity = () => {
+  const n = Number(getSetting('glassOpacity', '55'));
+  return Number.isFinite(n) ? Math.min(100, Math.max(10, Math.round(n))) : 55;
+};
+const appearance = () => ({
+  wallpaperUrl: wallpaperUrl(),
+  glass: glassOn(),
+  glassOpacity: glassOpacity(),
+});
+
+route('GET', /^\/api\/config$/, async (req, res) => {
+  json(res, 200, { publicAccess: publicAccess(), ...appearance() });
+});
+
 route('GET', /^\/api\/admin\/settings$/, async (req, res, _p, _b, ctx) => {
   if (!adminOnly(ctx, res)) return;
   json(res, 200, {
@@ -632,6 +658,7 @@ route('GET', /^\/api\/admin\/settings$/, async (req, res, _p, _b, ctx) => {
     interval: Number(getSetting('interval', '60')),
     publicAccess: publicAccess(),
     tzOffset: TZ_OFFSET,
+    ...appearance(),
   });
 });
 
@@ -639,6 +666,18 @@ route('PATCH', /^\/api\/admin\/settings$/, async (req, res, _p, body, ctx) => {
   if (!adminOnly(ctx, res)) return;
   if (body.publicAccess !== undefined) {
     setSetting('publicAccess', body.publicAccess ? '1' : '0');
+  }
+  if (body.wallpaperUrl !== undefined) {
+    const u = String(body.wallpaperUrl || '').trim();
+    if (u && !isWallUrl(u)) return json(res, 400, { error: '壁纸链接必须是 http(s) 图片地址，或面板内的 / 开头路径' });
+    if (u.length > 2000) return json(res, 400, { error: '壁纸链接太长' });
+    setSetting('wallpaperUrl', u);
+  }
+  if (body.glass !== undefined) {
+    setSetting('glass', body.glass ? '1' : '0');
+  }
+  if (body.glassOpacity !== undefined && Number.isFinite(Number(body.glassOpacity))) {
+    setSetting('glassOpacity', Math.min(100, Math.max(10, Math.round(Number(body.glassOpacity)))));
   }
   if (Number.isFinite(Number(body.retentionDays))) {
     const d = Math.min(3650, Math.max(1, Math.round(Number(body.retentionDays))));
