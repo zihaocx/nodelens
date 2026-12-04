@@ -280,6 +280,24 @@ cd nodelens && git pull && docker compose up -d --build
 
 **端口 5001 被占用？** 改 `docker-compose.yml` 里的 `"5001:5000"`（右边那个 5000 别动，是容器内端口）。
 
+**流量统计突然涨到几百 GB / 几 TB？**
+
+同一个 token 被装在两台机器上（或一台机器上跑了两个 agent 进程）时，两边的累计流量会交替上报，差分会把两台机器的累计值之差当成一次流量。1.1.0 起服务端加了合理性上限（瞬时速率 × 间隔的 4 倍，最小 200 MB），明显不合理的差额直接丢弃，日志里会打印 `丢弃异常流量增量`。
+
+历史数据可以清理，脚本会删掉单条增量超过 1 GiB 的样本并按剩余样本重建日聚合：
+
+```bash
+docker compose exec nodelens node scripts/clean-traffic.js           # 先预览
+docker compose exec nodelens node scripts/clean-traffic.js --apply   # 确认后清理
+```
+
+排查时顺便确认每台机器只有一个 agent：
+
+```bash
+systemctl status nodelens-agent --no-pager     # 只应有一个 active
+ps -eo pid,cmd | grep '[n]odelens-agent'
+```
+
 ## Roadmap
 
 - [ ] WebSocket / SSE 实时推送，替代轮询
