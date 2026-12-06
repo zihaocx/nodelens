@@ -464,20 +464,31 @@
     return esc(err && err.message ? err.message : '图表渲染失败');
   }
 
-  /* 内置的 echarts 缺失时（老版本部署 / 文件被删），自动回退到 CDN，加载完再重画 */
-  const ensureEcharts = (() => {
-    let pending = false;
-    return () => {
-      if (typeof echarts !== 'undefined' || pending) return;
-      pending = true;
-      const s = document.createElement('script');
-      s.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js';
-      s.async = true;
-      s.onload = () => { pending = false; if (state.view === 'node' && state.node) renderTab(); };
-      s.onerror = () => { pending = false; };
-      document.head.appendChild(s);
-    };
-  })();
+  /* 图表库按需加载：先试面板自带的 /vendor/echarts.min.js，失败再回退 CDN。
+     renderTab() 会 await 它，所以「加载中…」不会卡住，画图时 echarts 一定可用。 */
+  const ECHARTS_SOURCES = [
+    '/vendor/echarts.min.js',
+    'https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js',
+  ];
+  let echartsPromise = null;
+  function ensureEcharts() {
+    if (typeof echarts !== 'undefined' && echarts && typeof echarts.init === 'function') return Promise.resolve(true);
+    if (echartsPromise) return echartsPromise;
+    echartsPromise = new Promise((resolve) => {
+      const load = (i) => {
+        if (typeof echarts !== 'undefined' && echarts && typeof echarts.init === 'function') return resolve(true);
+        if (i >= ECHARTS_SOURCES.length) return resolve(false);
+        const s = document.createElement('script');
+        s.src = ECHARTS_SOURCES[i];
+        s.async = true;
+        s.onload = () => load(i + 1);
+        s.onerror = () => load(i + 1);
+        document.head.appendChild(s);
+      };
+      load(0);
+    });
+    return echartsPromise;
+  }
 
   async function paintCard(id) {
     const el = document.getElementById('cv-' + id);
@@ -616,10 +627,14 @@
 
   async function renderTab() {
     clearCharts();
-    ensureEcharts();
+    const chartOK = await ensureEcharts();
     const body = $('#tab-body');
     if (!body) return;
     const n = state.node;
+    if (!chartOK) {
+      body.innerHTML = `<div class="empty-state"><h3>图表库没能加载</h3><p>面板自带的 <code>/vendor/echarts.min.js</code> 打不开，备用 CDN 也没连上。可以手动下载 <code>echarts.min.js</code> 放到 <code>server/public/vendor/</code> 下再刷新。</p></div>`;
+      return;
+    }
 
     if (state.tab === 'overview') {
       const memUsed = n.memUsedMb;

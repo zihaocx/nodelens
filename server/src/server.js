@@ -5,6 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, rollup, prune } = require('./db');
 const auth = require('./auth');
 const { guessCountry, COUNTRY_NAMES } = require('./country');
@@ -70,17 +71,45 @@ const MIME = {
   '.sh': 'text/x-shellscript; charset=utf-8',
 };
 
+/* 文本类静态资源走 gzip（echarts.min.js 1MB → ~330KB），gzip 结果按文件+大小+时间戳缓存 */
+const GZIPPABLE = /^(text\/|application\/(javascript|json|xml|manifest)|image\/svg)/;
+const gzCache = new Map();
+function gzipped(file, buf) {
+  let mtime = 0;
+  try { mtime = fs.statSync(file).mtimeMs; } catch { mtime = 0; }
+  const key = `${file}|${buf.length}|${mtime}`;
+  let hit = gzCache.get(key);
+  if (!hit) {
+    hit = zlib.gzipSync(buf, { level: 6 });
+    if (gzCache.size > 80) gzCache.clear();
+    gzCache.set(key, hit);
+  }
+  return hit;
+}
+
 function sendFile(res, file, { cache = false } = {}) {
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not Found'); }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const headers = {
+      'Content-Type': type,
       'Cache-Control': cache ? 'public, max-age=86400' : 'no-store',
+      'Vary': 'Accept-Encoding',
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'same-origin',
-    });
-    res.end(buf);
+    };
+    const ae = String((res.req && res.req.headers['accept-encoding']) || '');
+    let payload = buf;
+    if (buf.length > 1024 && GZIPPABLE.test(type) && /\bgzip\b/.test(ae)) {
+      try {
+        payload = gzipped(file, buf);
+        headers['Content-Encoding'] = 'gzip';
+      } catch { payload = buf; }
+    }
+    headers['Content-Length'] = payload.length;
+    res.writeHead(200, headers);
+    res.end(payload);
   });
 }
 
