@@ -184,7 +184,18 @@ const nodeQ = {
   setSort: db.prepare('UPDATE nodes SET sort = ? WHERE id = ?'),
   setCountry: db.prepare('UPDATE nodes SET country = ? WHERE id = ?'),
   touch: db.prepare('UPDATE nodes SET last_seen = ? WHERE id = ?'),
-  meta: db.prepare(`UPDATE nodes SET os=?, kernel=?, virt=?, cpu_model=?, cpu_cores=?, mem_total_kb=?, disk_total_kb=?, ip4=?, ip6=?, timezone=?,
+  /* 上报里缺字段（空串 / 0）时保留旧值，避免一次不带 meta 的上报把节点信息清空 */
+  meta: db.prepare(`UPDATE nodes SET
+      os=COALESCE(NULLIF(?, ''), os),
+      kernel=COALESCE(NULLIF(?, ''), kernel),
+      virt=COALESCE(NULLIF(?, ''), virt),
+      cpu_model=COALESCE(NULLIF(?, ''), cpu_model),
+      cpu_cores=COALESCE(NULLIF(?, 0), cpu_cores),
+      mem_total_kb=COALESCE(NULLIF(?, 0), mem_total_kb),
+      disk_total_kb=COALESCE(NULLIF(?, 0), disk_total_kb),
+      ip4=COALESCE(NULLIF(?, ''), ip4),
+      ip6=COALESCE(NULLIF(?, ''), ip6),
+      timezone=COALESCE(NULLIF(?, ''), timezone),
       name=CASE WHEN name='' OR name='新节点' THEN ? ELSE name END WHERE id=?`),
 };
 
@@ -255,6 +266,12 @@ const probeLatQ = {
     WHERE l.node_id = ?`),
   prune: db.prepare('DELETE FROM probe_latency WHERE ts < ?'),
   delProbe: db.prepare('DELETE FROM probe_latency WHERE probe_id = ?'),
+  /* 仪表盘卡片用：每个节点每个目标的平均延迟与丢包率 */
+  summary: db.prepare(`SELECT node_id, probe_id,
+      AVG(lat_avg) AS avg,
+      SUM(CASE WHEN lat_avg IS NULL THEN 1 ELSE 0 END) AS fail,
+      COUNT(*) AS n
+    FROM probe_latency WHERE ts >= ? GROUP BY node_id, probe_id`),
 };
 
 /* 内置的四条线路本质上就是四个 ICMP 探针：首次启动时建好，之后和自建探针一样可以改名改 IP */

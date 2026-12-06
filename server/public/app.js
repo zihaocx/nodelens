@@ -138,16 +138,116 @@
   const DASH = { key: '', cards: new Map(), kpi: null };
   const dashKey = (list) => list.map((n) => n.id + ':' + n.name).join('|');
 
+  /* ---------- 节点卡片（参考 MyNodeQuery 的移动端卡片：2×2 点阵指标 + 实时 + 延迟行） ---------- */
+  const DOTS = 16;
+  const ICONS = {
+    cpu: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M6.2 1.6v2.2M9.8 1.6v2.2M6.2 12.2v2.2M9.8 12.2v2.2M1.6 6.2h2.2M1.6 9.8h2.2M12.2 6.2h2.2M12.2 9.8h2.2"/></svg>',
+    mem: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><rect x="2" y="4.8" width="12" height="6.4" rx="1.2"/><path d="M5 11.2v2M8 11.2v2M11 11.2v2"/></svg>',
+    disk: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><ellipse cx="8" cy="4.6" rx="5.6" ry="2.1"/><path d="M2.4 4.6v6.8c0 1.2 2.5 2.1 5.6 2.1s5.6-.9 5.6-2.1V4.6"/></svg>',
+    load: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M1.8 10.6h2.4l1.7-5.4 2 8 1.9-6.2 1.5 3.6h2.9"/></svg>',
+    up: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 13V3.4M4.6 6.8 8 3.4l3.4 3.4"/></svg>',
+    down: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M8 3v9.6M4.6 9.2 8 12.6l3.4-3.4"/></svg>',
+    globe: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.25"><circle cx="8" cy="8" r="5.6"/><path d="M2.4 8h11.2M8 2.4c1.7 1.7 1.7 9.5 0 11.2M8 2.4c-1.7 1.7-1.7 9.5 0 11.2"/></svg>',
+  };
+
+  const clampPct = (p) => Math.max(0, Math.min(100, Number(p) || 0));
+  const pctText = (p) => clampPct(p).toFixed(clampPct(p) < 10 ? 1 : 0) + '%';
+  const gb2 = (v) => {
+    const n = Number(v) || 0;
+    return n >= 100 ? n.toFixed(1) : n.toFixed(2);
+  };
+  const num2 = (v) => (Number(v) || 0).toFixed(2);
+
+  function dotsHTML(pct, kind) {
+    const on = Math.round(clampPct(pct) / 100 * DOTS);
+    let s = '';
+    for (let i = 0; i < DOTS; i++) s += `<span${i < on ? ' class="on"' : ''}></span>`;
+    return `<div class="dots" data-kind="${kind}">${s}</div>`;
+  }
+
+  function statCell(kind, label, pct, value, sub) {
+    return `<div class="m" data-kind="${kind}">
+      <div class="mrow"><span class="ml">${ICONS[kind]}${label}</span><span class="mv">${value}</span></div>
+      <div class="ms">${esc(sub)}</div>
+      ${dotsHTML(pct, kind)}
+    </div>`;
+  }
+
+  const latText = (n, p) => (!n.online ? '—' : (p.avg == null ? '超时' : Math.round(p.avg) + ' ms'));
+  const latClass = (n, p) => (!n.online || p.avg == null ? 'bad' : p.avg < 60 ? 'ok' : p.avg < 150 ? 'mid' : 'bad');
+  const latPct = (p) => (p.avg == null ? 100 : Math.min(100, (p.avg / 300) * 100));
+
+  function latencyHTML(n) {
+    const rows = n.latency || [];
+    const head = `<div class="lat-h"><span>网络延迟</span><em>${rows.length ? '近 30 分钟' : '后台添加目标后显示'}</em></div>`;
+    if (!rows.length) return `<div class="lat">${head}</div>`;
+    const body = rows.map((p) => `<div class="lat-row" data-pid="${p.id}">
+        <span class="ln">${esc(p.name)}</span>
+        <span class="lv ${latClass(n, p)}">${latText(n, p)}</span>
+        ${dotsHTML(latPct(p), 'lat')}
+        <span class="lp">${n.online ? (Number(p.loss) || 0).toFixed(1) + '%' : '—'}</span>
+      </div>`).join('');
+    return `<div class="lat">${head}${body}</div>`;
+  }
+
+  function cardHTMLOf(n) {
+    const loadP = n.cores ? (Number(n.load1) / n.cores) * 100 : 0;
+    return `<article class="card ${n.online ? '' : 'off'}" data-id="${n.id}">
+      <div class="chead">
+        ${avatarHTML(n)}
+        <div class="tt"><h3>${esc(n.name)}</h3><p>${esc(n.os || '未知系统')}${n.virt ? ' · ' + esc(n.virt) : ''} · ${n.cores || 0} 核</p></div>
+        ${n.online ? '<span class="st on">在线</span>' : '<span class="st off">离线</span>'}
+      </div>
+      <div class="mgrid">
+        ${statCell('mem', '内存', n.memP, pctText(n.memP), `${n.memUsedMb} MB / ${n.memTotalMb} MB`)}
+        ${statCell('cpu', 'CPU', n.cpuP, pctText(n.cpuP), `${n.cores || 0} 核`)}
+        ${statCell('disk', '磁盘', n.diskP, pctText(n.diskP), `${gb2(n.diskUsedGb)} / ${gb2(n.diskTotalGb)} GB`)}
+        ${statCell('load', '负载', loadP, num2(n.load1), `${num2(n.load1)} / ${num2(n.load5)} / ${num2(n.load15)}`)}
+      </div>
+      <div class="netrow">
+        <div class="nrw up"><span class="k">${ICONS.up}上行</span><b>${n.online ? fmtSpeed(n.netTxKbps) : '—'}</b><i></i><em>实时</em></div>
+        <div class="nrw down"><span class="k">${ICONS.down}下行</span><b>${n.online ? fmtSpeed(n.netRxKbps) : '—'}</b><i></i><em>实时</em></div>
+      </div>
+      <div class="flowrow">
+        <div class="out">${ICONS.globe}<span>出站</span><b>${fmtGb(n.monthTxGb)}</b></div>
+        <div class="in">${ICONS.globe}<span>入站</span><b>${fmtGb(n.monthRxGb)}</b></div>
+      </div>
+      ${latencyHTML(n)}
+      <div class="cfoot">
+        <span class="up-time">在线 <b>${n.online ? fmtUptime(n.uptimeS) : '—'}</b></span>
+        <span class="sp">${n.online ? '刚刚上报' : '最后在线 ' + timeAgo(n.lastSeen)}</span>
+      </div>
+    </article>`;
+  }
+
   function cardRefs(el) {
-    const bars = [...el.querySelectorAll('.bars .bar-row')];
-    const foot = [...el.querySelectorAll('.cfoot > span')];
+    const cells = [...el.querySelectorAll('.mgrid .m')];
     return {
       el,
       status: el.querySelector('.st'),
-      bars: bars.map((r) => ({ i: r.querySelector('.track i'), v: r.querySelector('.v') })),
-      rx: foot[0], tx: foot[1], load: foot[2], sp: foot[3],
+      cells: cells.map((c) => ({
+        v: c.querySelector('.mv'), s: c.querySelector('.ms'), dots: c.querySelector('.dots'),
+      })),
+      up: el.querySelector('.nrw.up b'),
+      down: el.querySelector('.nrw.down b'),
+      out: el.querySelector('.flowrow .out b'),
+      inflow: el.querySelector('.flowrow .in b'),
+      lat: el.querySelector('.lat'),
+      latCount: el.querySelectorAll('.lat-row').length,
+      foot: el.querySelector('.cfoot .up-time b'),
+      sp: el.querySelector('.cfoot .sp'),
     };
   }
+
+  function paintDots(box, pct, level) {
+    if (!box) return;
+    const on = Math.round(clampPct(pct) / 100 * box.children.length);
+    for (let i = 0; i < box.children.length; i++) box.children[i].classList.toggle('on', i < on);
+    box.classList.toggle('warn', level === 'warn');
+    box.classList.toggle('bad', level === 'bad');
+  }
+
+  const levelOf = (p) => (p > 90 ? 'bad' : p > 75 ? 'warn' : '');
 
   function renderDash() {
     const list = state.nodes;
@@ -165,30 +265,7 @@
     const tx = list.reduce((s, n) => s + (n.netTxKbps || 0), 0);
     const trafficTotal = list.reduce((s, n) => s + (n.monthRxGb || 0) + (n.monthTxGb || 0), 0);
 
-    const cards = list.map((n) => {
-      const bar = (p, label, val) => {
-        const cls = p > 90 ? 'bad' : p > 75 ? 'warn' : '';
-        return `<div class="bar-row"><label>${label}</label><div class="track"><i class="${cls}" style="width:${Math.max(0, Math.min(100, p || 0))}%"></i></div><div class="v">${val}</div></div>`;
-      };
-      return `<article class="card ${n.online ? '' : 'off'}" data-id="${n.id}">
-        <div class="chead">
-          ${avatarHTML(n)}
-          <div class="tt"><h3>${esc(n.name)}</h3><p>${esc(n.os || '未知系统')}${n.virt ? ' · ' + esc(n.virt) : ''} · ${n.cores || 0} 核</p></div>
-          ${n.online ? '<span class="st on">在线</span>' : '<span class="st off">离线</span>'}
-        </div>
-        <div class="bars">
-          ${bar(n.cpuP, 'CPU', (n.cpuP || 0).toFixed(0) + '%')}
-          ${bar(n.memP, '内存', n.memUsedMb + '/' + n.memTotalMb + ' MB')}
-          ${bar(n.diskP, '硬盘', (n.diskUsedGb || 0).toFixed(0) + '/' + n.diskTotalGb + ' GB')}
-        </div>
-        <div class="cfoot">
-          <span class="net">↓ ${n.online ? fmtSpeed(n.netRxKbps) : '—'}</span>
-          <span class="net">↑ ${n.online ? fmtSpeed(n.netTxKbps) : '—'}</span>
-          <span>负载 ${n.online ? (n.load1 || 0).toFixed(2) : '—'}</span>
-          <span class="sp">${n.online ? '已运行 ' + fmtUptime(n.uptimeS) : '最后在线 ' + timeAgo(n.lastSeen)}</span>
-        </div>
-      </article>`;
-    }).join('');
+    const cards = list.map(cardHTMLOf).join('');
 
     const empty = `<div class="empty-state">
       <h3>还没有节点</h3>
@@ -230,7 +307,6 @@
       DASH.kpi.traffic.textContent = fmtGb(trafficTotal);
     }
 
-    const clamp = (p) => Math.max(0, Math.min(100, p || 0));
     for (const n of list) {
       const r = DASH.cards.get(n.id);
       if (!r) continue;
@@ -239,20 +315,45 @@
         r.status.className = 'st ' + (n.online ? 'on' : 'off');
         r.status.textContent = n.online ? '在线' : '离线';
       }
-      const setBar = (i, p, val) => {
-        const b = r.bars[i];
-        if (!b) return;
-        b.i.className = p > 90 ? 'bad' : p > 75 ? 'warn' : '';
-        b.i.style.width = clamp(p) + '%';
-        b.v.textContent = val;
+      /* 延迟目标数量变化（后台增删）时整卡重建，其余情况原地更新 */
+      if (r.latCount !== (n.latency || []).length) {
+        r.el.insertAdjacentHTML('afterend', cardHTMLOf(n));
+        const fresh = r.el.nextElementSibling;
+        r.el.remove();
+        DASH.cards.set(n.id, cardRefs(fresh));
+        continue;
+      }
+      const setCell = (i, pct, value, sub) => {
+        const c = r.cells[i];
+        if (!c) return;
+        if (c.v) c.v.textContent = value;
+        if (c.s) c.s.textContent = sub;
+        paintDots(c.dots, pct, levelOf(pct));
       };
-      setBar(0, n.cpuP, (n.cpuP || 0).toFixed(0) + '%');
-      setBar(1, n.memP, n.memUsedMb + '/' + n.memTotalMb + ' MB');
-      setBar(2, n.diskP, (n.diskUsedGb || 0).toFixed(0) + '/' + n.diskTotalGb + ' GB');
-      if (r.rx) r.rx.textContent = '↓ ' + (n.online ? fmtSpeed(n.netRxKbps) : '—');
-      if (r.tx) r.tx.textContent = '↑ ' + (n.online ? fmtSpeed(n.netTxKbps) : '—');
-      if (r.load) r.load.textContent = '负载 ' + (n.online ? (n.load1 || 0).toFixed(2) : '—');
-      if (r.sp) r.sp.textContent = n.online ? '已运行 ' + fmtUptime(n.uptimeS) : '最后在线 ' + timeAgo(n.lastSeen);
+      const loadP = n.cores ? (Number(n.load1) / n.cores) * 100 : 0;
+      setCell(0, n.memP, pctText(n.memP), `${n.memUsedMb} MB / ${n.memTotalMb} MB`);
+      setCell(1, n.cpuP, pctText(n.cpuP), `${n.cores || 0} 核`);
+      setCell(2, n.diskP, pctText(n.diskP), `${gb2(n.diskUsedGb)} / ${gb2(n.diskTotalGb)} GB`);
+      setCell(3, loadP, num2(n.load1), `${num2(n.load1)} / ${num2(n.load5)} / ${num2(n.load15)}`);
+      if (r.up) r.up.textContent = n.online ? fmtSpeed(n.netTxKbps) : '—';
+      if (r.down) r.down.textContent = n.online ? fmtSpeed(n.netRxKbps) : '—';
+      if (r.out) r.out.textContent = fmtGb(n.monthTxGb);
+      if (r.inflow) r.inflow.textContent = fmtGb(n.monthRxGb);
+      if (r.foot) r.foot.textContent = n.online ? fmtUptime(n.uptimeS) : '—';
+      if (r.sp) r.sp.textContent = n.online ? '刚刚上报' : '最后在线 ' + timeAgo(n.lastSeen);
+      const rows = r.lat ? r.lat.querySelectorAll('.lat-row') : [];
+      (n.latency || []).forEach((p, i) => {
+        const row = rows[i];
+        if (!row) return;
+        const lv = row.querySelector('.lv');
+        if (lv) {
+          lv.textContent = latText(n, p);
+          lv.className = 'lv ' + latClass(n, p);
+        }
+        paintDots(row.querySelector('.dots'), latPct(p), '');
+        const lp = row.querySelector('.lp');
+        if (lp) lp.textContent = n.online ? (Number(p.loss) || 0).toFixed(1) + '%' : '—';
+      });
     }
 
     updateTopbar();

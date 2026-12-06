@@ -362,6 +362,25 @@ route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
     n.monthTxGb = +(t.tx / 1024 ** 3).toFixed(3);
     rx += t.rx; tx += t.tx;
   }
+
+  /* 卡片上的延迟行：最近 30 分钟每目标平均延迟 + 丢包率（时钟偏差时退到 6 小时） */
+  const probeList = probeQ.enabled.all();
+  const probeById = new Map(probeList.map((p) => [p.id, p]));
+  const since30 = Math.floor(Date.now() / 1000) - 30 * 60;
+  let latRows = probeLatQ.summary.all(since30);
+  if (!latRows.length) latRows = probeLatQ.summary.all(Math.floor(Date.now() / 1000) - 6 * 3600);
+  const latByNode = new Map();
+  for (const r of latRows) {
+    const p = probeById.get(r.probe_id);
+    if (!p) continue;
+    if (!latByNode.has(r.node_id)) latByNode.set(r.node_id, []);
+    latByNode.get(r.node_id).push({
+      id: r.probe_id, name: p.name, type: p.type,
+      avg: r.avg == null ? null : Math.round(r.avg * 10) / 10,
+      loss: r.n ? +((r.fail / r.n) * 100).toFixed(1) : 0,
+    });
+  }
+  for (const n of list) n.latency = latByNode.get(n.id) || [];
   const online = list.filter((n) => n.online);
   json(res, 200, {
     nodes: list,
