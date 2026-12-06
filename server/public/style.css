@@ -85,7 +85,7 @@ button{font:inherit}
 .lat{border-top:1px dashed #eceef1;padding-top:9px;display:flex;flex-direction:column;gap:6px}
 .lat-h{display:flex;align-items:center;font-size:11.5px;color:var(--muted)}
 .lat-h em{font-style:normal;margin-left:auto;font-size:10.5px;color:#a2abb5}
-.lat-row{display:grid;grid-template-columns:38px 54px 1fr 40px;align-items:center;gap:8px;font-size:11.5px}
+.lat-row{display:grid;grid-template-columns:minmax(38px,70px) 54px 1fr 40px;align-items:center;gap:8px;font-size:11.5px}
 .lat-row .ln{color:#5a6570;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lat-row .lv{text-align:right;color:#2b333c;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .lat-row .lv.ok{color:#15803d}
