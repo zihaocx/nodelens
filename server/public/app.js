@@ -459,10 +459,25 @@
   /* 图表库没加载时给一句人话，而不是 "echarts is not defined" */
   function chartErr(err) {
     if (typeof echarts === 'undefined' || /echarts is not defined/.test(String(err && err.message))) {
-      return '图表库没加载出来：需要能访问 cdn.jsdelivr.net，或把 echarts.min.js 放到面板的 /echarts.min.js。';
+      return '图表库没加载出来：面板自带 /vendor/echarts.min.js，若文件缺失会自动尝试 cdn.jsdelivr.net。';
     }
     return esc(err && err.message ? err.message : '图表渲染失败');
   }
+
+  /* 内置的 echarts 缺失时（老版本部署 / 文件被删），自动回退到 CDN，加载完再重画 */
+  const ensureEcharts = (() => {
+    let pending = false;
+    return () => {
+      if (typeof echarts !== 'undefined' || pending) return;
+      pending = true;
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js';
+      s.async = true;
+      s.onload = () => { pending = false; if (state.view === 'node' && state.node) renderTab(); };
+      s.onerror = () => { pending = false; };
+      document.head.appendChild(s);
+    };
+  })();
 
   async function paintCard(id) {
     const el = document.getElementById('cv-' + id);
@@ -601,6 +616,7 @@
 
   async function renderTab() {
     clearCharts();
+    ensureEcharts();
     const body = $('#tab-body');
     if (!body) return;
     const n = state.node;

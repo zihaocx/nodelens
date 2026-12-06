@@ -11,7 +11,8 @@
 
 ## 特性
 
-- **仪表盘**：在线数、近 30 天流量、节点卡片（CPU / 内存 / 硬盘 / 负载 / 网速 / 运行时长），15s 自动刷新
+- **仪表盘**：在线数、近 30 天流量、节点卡片（内存 / CPU / 硬盘 / 负载 四格点阵进度、实时上下行、出站/入站流量、各目标延迟、在线时长），5s 自动刷新，且是原地更新 DOM（不会闪白、不会丢滚动位置）
+- **零外部依赖**：服务端只用 Node 内置模块（`node:http` / `node:crypto` / `node:sqlite`），图表库 ECharts 已内置在 `server/public/vendor/echarts.min.js`，整站离线可用（只有在内置文件缺失时才会回退到 CDN）
 - **详情页**：概况 / 网络延迟 / 网络负载 / 内存使用 / 硬盘使用 五个 Tab，每个图表可独立切换 最近一小时 / 一天 / 一个月 / 一年
 - **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
@@ -243,7 +244,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 nodelens/
 ├── server/
 │   ├── src/{server.js,db.js,auth.js,country.js}
-│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/,wallpaper-demo.jpg}
+│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/,vendor/echarts.min.js,wallpaper-demo.jpg}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}
 ├── Dockerfile / docker-compose.yml
