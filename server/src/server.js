@@ -212,17 +212,21 @@ route('GET', /^\/api\/me$/, async (req, res, _p, _b, ctx) => {
  *         probes:[{id,latency|min,avg,max}, ...] }  各延迟目标的探测结果
  * 也兼容早期的扁平格式。 */
 const lastBytes = new Map();
-const droppedAt = new Map();
-const LOOSE_CAP = 200 * 1024 * 1024; /* 最小放行量：瞬时速率很低时也允许 200MB 的间隔增量 */
+const deferredAt = new Map();
+/* 单次上报最多记这么多（按间隔折算，至少按 1.5 Gbps 平均算），
+   超出部分不丢，水位线只前进「上限」那么多，后面的上报继续把余量补记进去 */
+const CAP_RATE = 1.5e9 / 8; /* 字节/秒 */
+const CAP_FLOOR = 512 * 1024 * 1024;
 
-/* 丢弃明显不合理的流量增量时，每个节点每分钟只打一条日志 */
-function dropCount(node, kind, bytes) {
+/* 同一节点每分钟只打一条流量告警，避免刷屏 */
+function warnOnce(node, kind, line) {
   const key = `${node.id}:${kind}`;
   const now = Date.now();
-  if ((droppedAt.get(key) || 0) > now - 60000) return;
-  droppedAt.set(key, now);
-  console.log(`[ingest] 丢弃异常流量增量 ${node.name || node.id} ${kind} ${(bytes / 1024 ** 3).toFixed(2)} GB（疑似多台机器共用 token 或计数器重置）`);
+  if ((deferredAt.get(key) || 0) > now - 60000) return;
+  deferredAt.set(key, now);
+  console.log(`[ingest] ${node.name || node.id} ${line}`);
 }
+const gb = (bytes) => (bytes / 1024 ** 3).toFixed(2);
 
 /* 从请求头取节点（Bearer token），供上报与延迟目标清单复用 */
 function nodeFromReq(req) {
@@ -260,37 +264,40 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   /* 流量：agent 上报累计字节，这里换算成增量后入库，便于区间/月度求和。
      同一 token 被两台机器（或两个 agent 进程）交替上报时，差分会把两台机器的
      累计值差当成一次流量（曾出现每次 12.69 GB、两天 18 TB 的假数据），
-     因此用「瞬时速率 × 间隔」做上限，明显不合理的差额直接丢弃；
+     因此保留水位线「只前进不后退」，并且单次增量有上限：
+     超过上限的部分不丢弃，水位线只前进到「上次 + 上限」，下一次上报继续补记，
+     这样突发流量最终会一分不差地记进来，只是可能晚几个上报周期。
      累计值变小视为计数器重置（重启），本次增量记 0 并以新值重新起算。 */
   const rxTotal = Math.max(0, int(m.rxBytes));
   const txTotal = Math.max(0, int(m.txBytes));
-  let rxDelta = 0, txDelta = 0;
   const prev = lastBytes.get(node.id);
   const span = prev ? Math.max(1, ts - prev.ts) : 0;
-  const capOf = (bps) => Math.max(LOOSE_CAP, Math.round((bps / 8) * span * 4));
-  if (prev) {
-    if (rxTotal >= prev.rx) {
-      const d = rxTotal - prev.rx;
-      if (d <= capOf(netRxBps)) rxDelta = d;
-      else dropCount(node, 'rx', d);
-    } else {
-      dropCount(node, 'rx-reset', prev.rx - rxTotal);
+  const capOf = (bps) => Math.max(CAP_FLOOR, Math.round(CAP_RATE * span), Math.round((bps / 8) * span * 4));
+
+  /* 累计值 → 增量：水位线 wm 只前进不后退；单次超过上限时分批补记（余量下次继续记）。
+     last 是本节点上一次上报的原始累计值，用来判断「变小」是重启还是多机共用 token。 */
+  const accumulate = (total, wm, last, bps, kind) => {
+    if (last == null) return { delta: 0, wm: total, tag: '', log: '' };
+    if (total >= last) {
+      const d = Math.max(0, total - (wm ?? 0));
+      const cap = capOf(bps);
+      if (d <= cap) return { delta: d, wm: total, tag: '', log: '' };
+      return { delta: cap, wm: (wm ?? 0) + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记` };
     }
-    if (txTotal >= prev.tx) {
-      const d = txTotal - prev.tx;
-      if (d <= capOf(netTxBps)) txDelta = d;
-      else dropCount(node, 'tx', d);
-    } else {
-      dropCount(node, 'tx-reset', prev.tx - txTotal);
+    if (total < last * 0.2) {
+      return { delta: 0, wm: total, tag: 'reset', log: `${kind} 累计值归零（机器重启？），以 ${gb(total)} GB 重新起算` };
     }
-  }
+    return { delta: 0, wm: wm ?? total, tag: 'shared', log: `${kind} 累计值变小（疑似同一 token 被多台机器共用），本次忽略` };
+  };
+
+  const rx = accumulate(rxTotal, prev?.rx, prev?.lr, netRxBps, 'rx');
+  const tx = accumulate(txTotal, prev?.tx, prev?.lt, netTxBps, 'tx');
+  const rxDelta = rx.delta, txDelta = tx.delta;
+  if (rx.log) warnOnce(node, 'rx-' + rx.tag, rx.log);
+  if (tx.log) warnOnce(node, 'tx-' + tx.tag, tx.log);
+
   if (rxTotal > 0 || txTotal > 0) {
-    /* 水位线只前进不后退：避免两台机器交替上报时来回放大 */
-    lastBytes.set(node.id, {
-      rx: prev ? Math.max(prev.rx, rxTotal) : rxTotal,
-      tx: prev ? Math.max(prev.tx, txTotal) : txTotal,
-      ts,
-    });
+    lastBytes.set(node.id, { rx: rx.wm, tx: tx.wm, lr: rxTotal, lt: txTotal, ts });
   }
 
   metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
