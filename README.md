@@ -194,7 +194,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.1.0`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.1.1`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；

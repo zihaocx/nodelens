@@ -118,7 +118,7 @@ describe('NodeLens v1.1 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.1.0');
+    assert.equal(health.data.version, '1.1.1');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.1 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.1.0');
+    assert.equal(r.data.current, '1.1.1');
     assert.equal(r.data.latest, '1.2.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.2.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.1 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.1\.0$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.1\.1$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {

@@ -294,6 +294,24 @@ body.glass .card:hover{
   box-shadow:0 2px 4px rgba(16,24,40,.06),0 14px 30px rgba(16,24,40,.14);
 }
 body.glass .track{background:rgba(16,24,40,.10)}
+/* v1.1.1：毛玻璃开启时，延迟统计条、目标类型标签、状态徽章与点阵底槽也改为半透明，
+   不再是一块不透明的白底/灰底压在壁纸上；颜色沿用各自语义色，只降低底色浓度 */
+body.glass .pstats{
+  background:rgba(255,255,255,.34);
+  border-color:rgba(255,255,255,.55);
+  backdrop-filter:blur(10px) saturate(130%);
+  -webkit-backdrop-filter:blur(10px) saturate(130%);
+}
+body.glass .pstat span{color:#4f5b68}
+body.glass .pstat b small{color:#5f6b78}
+body.glass .ptype{background:rgba(255,255,255,.42);color:#46525f}
+body.glass .pv.ok{background:rgba(111,185,107,.24);color:#1c6b2b}
+body.glass .pv.mid{background:rgba(233,161,59,.26);color:#8a4b05}
+body.glass .pv.bad{background:rgba(229,72,77,.22);color:#b42323}
+body.glass .pv.wait,body.glass .pv.off{background:rgba(255,255,255,.40);color:#5f6b78}
+body.glass .dots span{background:rgba(16,24,40,.12)}
+body.glass .ub.na{background:rgba(16,24,40,.12)}
+body.glass .ub{opacity:.86}
 body.has-wall .topbar{background:rgba(255,255,255,.70)}
 body.has-wall footer.foot{color:rgba(27,31,36,.60);text-shadow:0 1px 2px rgba(255,255,255,.55)}
 body.has-wall .detail-head h2,
