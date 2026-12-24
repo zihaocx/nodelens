@@ -35,8 +35,8 @@
       </div>
       <div id="installBox"></div>
       <table class="tbl" id="nodeTbl">
-        <thead><tr><th>节点</th><th>状态</th><th>系统</th><th>最后上报</th><th style="text-align:right">操作</th></tr></thead>
-        <tbody><tr><td colspan="5" style="color:#9aa3ad">加载中…</td></tr></tbody>
+        <thead><tr><th>节点</th><th>状态</th><th>系统</th><th>Agent</th><th>最后上报</th><th style="text-align:right">操作</th></tr></thead>
+        <tbody><tr><td colspan="6" style="color:#9aa3ad">加载中…</td></tr></tbody>
       </table>
     </section>
 
@@ -120,10 +120,24 @@
       </div>
     </section>
 
+    <section class="sec">
+      <div class="sec-head">
+        <h3>面板更新</h3>
+        <span class="desc" style="margin:0">检查 GitHub 上的最新 Release</span>
+      </div>
+      <div class="row-flex">
+        <span style="font-size:12px;color:var(--muted)">当前面板 <b id="panelVer" style="color:var(--txt)">—</b> · Agent 最新版本 <b id="agentLatestVer" style="color:var(--txt)">—</b></span>
+        <button class="btn ghost sm" id="checkUpdate" style="height:34px">检查更新</button>
+        <a class="btn ghost sm" href="/changelog.html" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;height:34px">更新日志</a>
+        <span id="updateMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+      <div id="updateBox" class="hint-line" style="display:none"></div>
+    </section>
+
   </div>
 </main>
 
-<footer class="foot wrap">NodeLens · 开源自托管 VPS 探针</footer>
+<footer class="foot wrap">NodeLens · 开源自托管 VPS 探针<span id="app-version"></span> · <a class="foot-link" href="/changelog.html" target="_blank" rel="noopener">更新日志</a></footer>
 
 <div class="modal" id="nodeModal">
   <div class="box">

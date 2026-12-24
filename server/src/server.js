@@ -9,6 +9,7 @@ const zlib = require('node:zlib');
 const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, rollup, prune } = require('./db');
 const auth = require('./auth');
 const { guessCountry, COUNTRY_NAMES } = require('./country');
+const { APP_VERSION } = require('./version');
 
 const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -18,6 +19,56 @@ const AGENT_DIR = path.join(__dirname, '..', '..', 'agent');
 /* 时区偏移（分钟），让日聚合按本地自然日切分 */
 const TZ_OFFSET = Number(getSetting('tzOffset', process.env.TZ_OFFSET || 480));
 
+/* Agent 最新版本以仓库里的 agent.sh 为准，服务端与安装脚本无需各自维护一份版本号 */
+const AGENT_LATEST = (() => {
+  try {
+    const m = fs.readFileSync(path.join(AGENT_DIR, 'agent.sh'), 'utf8').match(/^AGENT_VERSION="([^"]+)"/m);
+    return m ? m[1] : '0.0.0';
+  } catch { return '0.0.0'; }
+})();
+
+/* 更新检查：GitHub Release 只做只读查询，成功缓存 10 分钟、失败缓存 1 分钟避免频繁打 API */
+const RELEASE_REPO = process.env.RELEASE_REPO || 'zihaocx/nodelens';
+/* 仅测试时指向本地 mock；线上始终是 GitHub 官方 API */
+const GITHUB_API = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+const CHANGELOG_FILE = path.join(__dirname, '..', '..', 'CHANGELOG.md');
+let updateCheckCache = null;
+async function fetchLatestRelease() {
+  const nowMs = Date.now();
+  if (updateCheckCache && nowMs - updateCheckCache.at < (updateCheckCache.data.error ? 60 * 1000 : 10 * 60 * 1000)) {
+    return updateCheckCache.data;
+  }
+  const headers = { 'User-Agent': `NodeLens/${APP_VERSION}`, Accept: 'application/vnd.github+json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  let data;
+  try {
+    const r = await fetch(`${GITHUB_API}/repos/${RELEASE_REPO}/releases/latest`, { headers, signal: ctrl.signal });
+    if (r.status === 404) {
+      data = { latest: null, error: '尚未发布 Release' };
+    } else {
+      if (!r.ok) throw new Error(`GitHub API ${r.status}`);
+      const j = await r.json();
+      const latest = String(j.tag_name || '').replace(/^v/i, '');
+      if (!latest) throw new Error('Release 缺少版本号');
+      data = {
+        latest,
+        url: j.html_url || `https://github.com/${RELEASE_REPO}/releases/latest`,
+        name: j.name || j.tag_name || '',
+        publishedAt: j.published_at || '',
+        notes: String(j.body || ''),
+      };
+    }
+  } catch (e) {
+    data = { latest: null, error: e.name === 'AbortError' ? '检查超时' : (e.message || '检查失败') };
+  } finally {
+    clearTimeout(timer);
+  }
+  updateCheckCache = { at: nowMs, data };
+  return data;
+}
+
 /* ---------------- 小工具 ---------------- */
 const now = () => Math.floor(Date.now() / 1000);
 const num = (v, def = 0) => {
@@ -25,6 +76,16 @@ const num = (v, def = 0) => {
   return Number.isFinite(n) ? n : def;
 };
 const int = (v, def = 0) => Math.round(num(v, def));
+/* 比较点分版本号：a<b 返回 -1，a>b 返回 1，相同返回 0 */
+function cmpVersion(a, b) {
+  const pa = String(a || '0').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = String(b || '0').split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
 
 function json(res, code, obj, headers = {}) {
   const body = JSON.stringify(obj);
@@ -130,6 +191,7 @@ function nodeMeta(n) {
   const latest = metricQ.latest.get(n.id);
   const online = n.last_seen > now() - ONLINE_WINDOW;
   const m = latest || {};
+  const agentVersion = n.agent_version || '';
   return {
     id: n.id,
     name: n.name,
@@ -150,10 +212,103 @@ function nodeMeta(n) {
     cpuP: +num(m.cpu).toFixed(1),
     memP: n.mem_total_kb ? +((num(m.mem_used_kb) / n.mem_total_kb) * 100).toFixed(1) : 0,
     diskP: n.disk_total_kb ? +((num(m.disk_used_kb) / n.disk_total_kb) * 100).toFixed(1) : 0,
+    agentVersion,
+    agentLatest: AGENT_LATEST,
+    agentOutdated: !!agentVersion && cmpVersion(agentVersion, AGENT_LATEST) < 0,
+    updatePending: !!n.update_requested,
+    updateRequestedAt: n.update_requested_at || 0,
   };
 }
 
 function nodeAllowed(n) { return !!n; }
+
+/* 近 24 小时在线状态条：把每次上报视为覆盖 [ts, ts+ONLINE_WINDOW] 的在线区间，
+   合并后按 30 分钟分桶（48 根），既能看到整段离线，也能显示一个桶里断了几分钟。
+   结果按节点缓存 15 秒，避免 5 秒一次的仪表盘轮询反复扫 24 小时的指标行。 */
+const UPTIME_WINDOW = 86400;
+const UPTIME_BUCKET = 1800;
+const UPTIME_BARS = 48;
+const UPTIME_TTL_MS = 15000;
+const uptimeCache = new Map();
+function computeUptime(n, tnow = now()) {
+  const hit = uptimeCache.get(n.id);
+  if (hit && Date.now() - hit.at < UPTIME_TTL_MS) return hit.data;
+  const from = tnow - UPTIME_WINDOW;
+  const emptyBars = () => new Array(UPTIME_BARS).fill(null);
+  if (!n.last_seen) {
+    const data = { from, bucket: UPTIME_BUCKET, bars: emptyBars(), pct: null };
+    uptimeCache.set(n.id, { at: Date.now(), data });
+    return data;
+  }
+  const rows = metricQ.tsRange.all(n.id, from - ONLINE_WINDOW, tnow);
+  const cov = new Array(UPTIME_BARS).fill(0);
+  const created = n.created_at || from;
+  /* 统计起点：窗口内新建的节点从「首次上报」开始计时，不让后台创建到装好 Agent 的间隙
+     被算成离线；早已存在的节点仍按整个 24h 窗口统计，长时间离线会如实显示红色。 */
+  let firstTs = Infinity;
+  for (const r of rows) if (r.ts < firstTs) firstTs = r.ts;
+  if (!rows.length) firstTs = 0;
+  let totalStart;
+  if (!rows.length) totalStart = Math.min(tnow, Math.max(from, created));
+  else if (created > from) totalStart = Math.min(tnow, Math.max(created, firstTs));
+  else totalStart = from;
+  /* 刚创建、首次上报与查询都落在同一秒时还没有经过时间：视为在线 100%，不要显示 — 或 0% */
+  if (rows.length && totalStart >= tnow) {
+    const bars = emptyBars();
+    bars[UPTIME_BARS - 1] = 100;
+    const data = { from, bucket: UPTIME_BUCKET, bars, pct: 100 };
+    uptimeCache.set(n.id, { at: Date.now(), data });
+    return data;
+  }
+  const tEnd = tnow;
+  let onlineSec = 0;
+  let curS = 0, curE = 0;
+  const flush = () => {
+    if (curE <= curS) return;
+    for (let i = 0; i < UPTIME_BARS; i++) {
+      const bs = from + i * UPTIME_BUCKET;
+      const be = bs + UPTIME_BUCKET;
+      const overlap = Math.min(curE, be) - Math.max(curS, bs);
+      if (overlap > 0) cov[i] += overlap;
+    }
+    onlineSec += Math.max(0, Math.min(curE, tEnd) - Math.max(curS, totalStart));
+  };
+  for (const row of rows) {
+    const ts = row.ts;
+    if (!Number.isFinite(ts)) continue;
+    const s = Math.max(ts, from);
+    const e = Math.min(ts + ONLINE_WINDOW, tEnd);
+    if (e <= from || e <= s) continue;
+    if (curE > 0 && s <= curE) {
+      if (e > curE) curE = e;
+    } else {
+      flush();
+      curS = s; curE = e;
+    }
+  }
+  flush();
+  const bars = cov.map((c, i) => {
+    const bs = from + i * UPTIME_BUCKET;
+    const be = bs + UPTIME_BUCKET;
+    if (be <= totalStart) return null; // 还没有开始观测的时间段
+    const a = Math.max(bs, totalStart);
+    const b = Math.min(be, tEnd);
+    const span = b - a;
+    if (span <= 0) return null;
+    // 只按“已经可观测到的时间”算比例：新建节点或当前未走完的桶，全程在线就是 100%
+    return Math.round(Math.max(0, Math.min(1, Math.min(c, span) / span)) * 100);
+  });
+  let pct = null;
+  if (n.last_seen && tEnd > totalStart) {
+    pct = Math.round(Math.max(0, Math.min(1, onlineSec / (tEnd - totalStart))) * 1000) / 10;
+  }
+  const data = { from, bucket: UPTIME_BUCKET, bars, pct };
+  uptimeCache.set(n.id, { at: Date.now(), data });
+  if (uptimeCache.size > 256) {
+    for (const [k, v] of uptimeCache) if (Date.now() - v.at > 60000) uptimeCache.delete(k);
+  }
+  return data;
+}
 
 const RANGES = {
   '1h': { seconds: 3600, bucket: 60, daily: false },
@@ -176,7 +331,15 @@ function match(method, pathname) {
 }
 
 /* ========== 认证 ========== */
-route('GET', /^\/api\/health$/, async (req, res) => { json(res, 200, { ok: true, ts: now() }); });
+route('GET', /^\/api\/health$/, async (req, res) => {
+  json(res, 200, { ok: true, ts: now(), version: APP_VERSION, agentVersion: AGENT_LATEST });
+});
+
+route('GET', /^\/api\/changelog$/, async (req, res) => {
+  let content = '';
+  try { content = fs.readFileSync(CHANGELOG_FILE, 'utf8'); } catch { /* 镜像里没有附带时返回空 */ }
+  json(res, 200, { content });
+});
 
 route('POST', /^\/api\/login$/, async (req, res, _p, body, ctx) => {
   if (!loginAllowed(ctx.ip)) return json(res, 429, { error: '尝试过于频繁，请稍后再试' });
@@ -243,6 +406,9 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   const ts = now();
   const m = body.metrics || body;
   const meta = body.meta || body;
+  /* 新版 agent 会上报自身版本号；旧版不带该字段，保持为空表示「未知」 */
+  const reportedVersion = String(body.agentVersion || '').trim();
+  const agentVersion = /^\d{1,3}(\.\d{1,3}){0,3}$/.test(reportedVersion) ? reportedVersion : '';
   const mbToKb = (v) => Math.max(0, Math.round(num(v) * 1024));
   const gbToKb = (v) => Math.max(0, Math.round(num(v) * 1024 * 1024));
   const isNested = !!body.metrics;
@@ -352,15 +518,25 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   }
 
   rollup(node.id, ts, cpu, memUsedKb, diskUsedKb, rxDelta, txDelta);
-  nodeQ.touch.run(ts, node.id);
+  nodeQ.touch.run(ts, agentVersion, agentVersion, node.id);
+  /* 节点已经跑到最新版就清掉后台的更新指令；还没跑到的会在响应里继续收到指令直到成功 */
+  if (agentVersion && node.update_requested && cmpVersion(agentVersion, AGENT_LATEST) >= 0) {
+    nodeQ.clearUpdate.run(node.id);
+  }
   nodeQ.meta.run(
     String(meta.os || ''), String(meta.kernel || ''), String(meta.virt || ''),
     String(meta.cpuModel || ''), int(meta.cores), mbToKb(meta.memTotalMb), gbToKb(meta.diskTotalGb),
     String(meta.ip4 || ''), String(meta.ip6 || ''), String(meta.timezone || meta.tz || '').slice(0, 64),
     String(meta.name || meta.hostname || '').slice(0, 64), node.id,
   );
+  /* 新上报会改变在线状态条，清掉该节点的缓存，让仪表盘下一次刷新就能看到 */
+  uptimeCache.delete(node.id);
 
-  json(res, 200, { ok: true, id: node.id, ts, interval: Number(getSetting('interval', '60')) });
+  const reply = { ok: true, id: node.id, ts, interval: Number(getSetting('interval', '60')) };
+  if (agentVersion && node.update_requested && cmpVersion(agentVersion, AGENT_LATEST) < 0) {
+    reply.update = AGENT_LATEST;
+  }
+  json(res, 200, reply);
 });
 
 /* 供 agent 拉取延迟目标清单（制表符分隔，便于 shell 解析）：id \t type \t host \t port \t name */
@@ -389,7 +565,10 @@ const readOnly = (ctx, res) => {
 
 route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
   if (!readOnly(ctx, res)) return;
-  const list = nodeQ.enabled.all().map(nodeMeta);
+  /* 在线状态条要用数据库原始列（last_seen / created_at）；列表其余字段仍是驼峰格式 */
+  const rawNodes = nodeQ.enabled.all();
+  const list = rawNodes.map(nodeMeta);
+  const rawById = new Map(rawNodes.map((n) => [n.id, n]));
   const monthStart = Math.floor(Date.now() / 1000) - 30 * 86400;
   let rx = 0, tx = 0;
   for (const n of list) {
@@ -416,7 +595,11 @@ route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
       loss: r.n ? +((r.fail / r.n) * 100).toFixed(1) : 0,
     });
   }
-  for (const n of list) n.latency = latByNode.get(n.id) || [];
+  const tnow = now();
+  for (const n of list) {
+    n.latency = latByNode.get(n.id) || [];
+    n.uptime = computeUptime(rawById.get(n.id), tnow);
+  }
   const online = list.filter((n) => n.online);
   json(res, 200, {
     nodes: list,
@@ -519,6 +702,8 @@ route('GET', /^\/api\/node\/(\d+)\/probes$/, async (req, res, [id], _b, ctx, url
   const latest = new Map(latestRows.map((r) => [r.probe_id, r]));
 
   const rows = probeLatQ.range.all(R.bucket, n.id, from);
+  const statRows = probeLatQ.stats.all(n.id, from);
+  const statById = new Map(statRows.map((r) => [r.probe_id, r]));
   const labels = [];
   const pos = new Map();
   const byProbe = new Map();
@@ -535,12 +720,23 @@ route('GET', /^\/api\/node\/(\d+)\/probes$/, async (req, res, [id], _b, ctx, url
       return r && r[k] != null ? +Number(r[k]).toFixed(1) : null;
     });
     const lt = latest.get(p.id);
+    const sr = statById.get(p.id);
+    const stats = sr ? {
+      samples: sr.n,
+      success: sr.n - sr.fail,
+      loss: sr.n ? +((sr.fail / sr.n) * 100).toFixed(1) : 0,
+      avg: sr.avg == null ? null : +Number(sr.avg).toFixed(1),
+      p95: sr.p95 == null ? null : +Number(sr.p95).toFixed(1),
+      p99: sr.p99 == null ? null : +Number(sr.p99).toFixed(1),
+      jitter: sr.jitter == null ? null : +Number(sr.jitter).toFixed(1),
+    } : null;
     return {
       id: p.id, name: p.name, type: p.type, host: p.host, port: p.port,
       enabled: !!p.enabled,
       latest: lt ? (lt.latency == null ? null : +Number(lt.latency).toFixed(1)) : undefined,
       latestTs: lt ? lt.ts : 0,
       avg: col('avg'), min: col('min'), max: col('max'),
+      stats,
     };
   });
   json(res, 200, { labels, items, range: rangeKey });
@@ -556,7 +752,24 @@ const adminOnly = (ctx, res) => {
 route('GET', /^\/api\/admin\/nodes$/, async (req, res, _p, _b, ctx) => {
   if (!adminOnly(ctx, res)) return;
   const list = nodeQ.all.all().map((n) => ({ ...nodeMeta(n), token: n.token, sort: n.sort, createdAt: n.created_at }));
-  json(res, 200, { nodes: list });
+  json(res, 200, { nodes: list, agentLatest: AGENT_LATEST });
+});
+
+route('GET', /^\/api\/admin\/update-check$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  const rel = await fetchLatestRelease();
+  const latest = rel.latest || null;
+  json(res, 200, {
+    current: APP_VERSION,
+    latest,
+    hasUpdate: !!latest && cmpVersion(latest, APP_VERSION) > 0,
+    releaseUrl: rel.url || `https://github.com/${RELEASE_REPO}/releases`,
+    name: rel.name || '',
+    publishedAt: rel.publishedAt || '',
+    notes: rel.notes || '',
+    error: rel.error || null,
+    upgrade: 'docker compose pull && docker compose up -d',
+  });
 });
 
 /* 国家/地区列表，给后台的下拉框用 */
@@ -585,6 +798,16 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
   if (!adminOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(id));
   if (!n) return json(res, 404, { error: '节点不存在' });
+  if (body.updateAgent) {
+    if (!n.agent_version) {
+      return json(res, 400, { error: '该节点的 Agent 版本未知（旧版），请在节点上重新执行安装命令升级到支持自动更新的版本' });
+    }
+    if (cmpVersion(n.agent_version, AGENT_LATEST) >= 0) {
+      return json(res, 400, { error: `该节点 Agent 已是最新版本 v${AGENT_LATEST}` });
+    }
+    if (!n.update_requested) nodeQ.requestUpdate.run(now(), n.id);
+    return json(res, 200, { ok: true, requested: true, pending: true, agentLatest: AGENT_LATEST });
+  }
   if (typeof body.name === 'string' && body.name.trim()) nodeQ.setName.run(body.name.trim().slice(0, 64), n.id);
   if (typeof body.enabled === 'boolean') nodeQ.setEnabled.run(body.enabled ? 1 : 0, n.id);
   if (Number.isFinite(Number(body.sort))) nodeQ.setSort.run(Number(body.sort), n.id);
@@ -604,6 +827,7 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
 route('DELETE', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], _b, ctx) => {
   if (!adminOnly(ctx, res)) return;
   nodeQ.del.run(Number(id));
+  uptimeCache.delete(Number(id));
   json(res, 200, { ok: true });
 });
 

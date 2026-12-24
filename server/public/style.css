@@ -82,6 +82,16 @@ button{font:inherit}
 .flowrow > div{display:flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
 .flowrow svg{flex:none;opacity:.75}
 .flowrow b{color:#2b333c;font-weight:650;font-variant-numeric:tabular-nums}
+/* 近 24 小时在线状态条：每格 30 分钟 */
+.upwrap{border-top:1px dashed #eceef1;padding-top:9px;margin-bottom:9px}
+.ub-h{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:5px}
+.ub-h b{color:#2b333c;font-weight:650;font-variant-numeric:tabular-nums}
+.ubes{display:flex;align-items:stretch;gap:2px;height:18px}
+.ub{flex:1 1 0;min-width:0;height:100%;border-radius:2px;background:#e8ebef;transition:background .3s ease}
+.ub.up{background:#6fb96b}
+.ub.partial{background:#e9a13b}
+.ub.down{background:#e5484d}
+.ub.na{background:#e8ebef}
 .lat{border-top:1px dashed #eceef1;padding-top:9px;display:flex;flex-direction:column;gap:6px}
 .lat-h{display:flex;align-items:center;font-size:11.5px;color:var(--muted)}
 .lat-h em{font-style:normal;margin-left:auto;font-size:10.5px;color:#a2abb5}
@@ -124,6 +134,14 @@ button{font:inherit}
 .lat-head .phint{font-size:12px;color:var(--muted)}
 .ptype{font-size:11px;color:#7a8494;background:#f2f4f7;border-radius:5px;padding:2px 7px;font-variant-numeric:tabular-nums}
 .pcard .phead{gap:8px}
+.pstats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:0 0 4px;padding:8px 10px;background:#f8fafc;border:1px solid #eef1f4;border-radius:8px}
+.pstat{min-width:0}
+.pstat span{display:block;font-size:11px;color:var(--muted);white-space:nowrap}
+.pstat b{display:block;margin-top:1px;font-size:15px;font-weight:650;color:#2b333c;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pstat b small{font-size:10.5px;font-weight:500;color:#8b949e;margin-left:1px}
+.pstat b.warn{color:#b4540a}
+.pstat b.bad{color:#c02525}
+@media (max-width:640px){.pstats{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .pv{margin-left:auto;font-size:12px;font-weight:650;padding:2px 9px;border-radius:20px;font-variant-numeric:tabular-nums}
 .pv.ok{background:#e8f6ea;color:#2f7d32}
 .pv.mid{background:#fdf3e3;color:#9a6412}
@@ -151,6 +169,26 @@ button{font:inherit}
 .info .row b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 main.wrap{min-height:calc(100vh - 190px)}
 .foot{color:#9aa3ad;font-size:11px;padding:26px 0 34px;text-align:center}
+.foot .foot-link{color:#79838f}
+.foot .foot-link:hover{color:var(--accent)}
+.hint-line code{background:#f5f7f9;border:1px solid var(--line);border-radius:5px;padding:1px 6px;font:11px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:#3f4852;word-break:break-all}
+/* ---------- 更新日志 ---------- */
+.cl-wrap{max-width:840px;margin:26px auto 0;padding:0 20px}
+.cl-panel{padding:24px 30px 26px;margin-bottom:14px}
+.cl-panel h1{font-size:20px;margin:0 0 4px;letter-spacing:-.2px}
+.cl-panel .cl-sub{color:var(--muted);font-size:12px;margin:0 0 18px}
+.cl-panel h2{font-size:16px;margin:24px 0 10px;padding-bottom:8px;border-bottom:1px solid #eef0f3;letter-spacing:-.1px}
+.cl-panel h2:first-of-type{margin-top:8px}
+.cl-panel h3{font-size:13px;margin:18px 0 6px}
+.cl-panel p{font-size:13px;line-height:1.75;color:#3f4852;margin:8px 0}
+.cl-panel .cl-list{margin:8px 0;padding-left:20px;color:#3f4852;font-size:13px;line-height:1.85}
+.cl-panel .cl-list li::marker{color:#9aa3ad}
+.cl-panel code{background:#f5f7f9;border:1px solid var(--line);border-radius:5px;padding:1px 5px;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:#2b333c}
+.cl-panel pre.cl-code{background:#0f172a;color:#cbd5e1;border-radius:9px;padding:12px 14px;overflow-x:auto;font:12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
+.cl-panel pre.cl-code code{background:none;border:none;padding:0;color:inherit;font:inherit}
+.cl-panel a{color:var(--accent)}
+.cl-panel .empty{padding:30px 0}
+@media (max-width:640px){.cl-panel{padding:18px 16px 20px}}
 
 /* ---------- detail ---------- */
 .auth{min-height:100vh;display:grid;place-items:center;padding:24px;background:

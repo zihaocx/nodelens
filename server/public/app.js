@@ -190,6 +190,28 @@
     return `<div class="lat">${head}${body}</div>`;
   }
 
+  /* 近 24 小时在线状态条：48 个 30 分钟桶，绿=全程在线、黄=部分在线、红=离线、灰=未创建/未上报 */
+  const upClassOf = (v) => (v == null ? 'na' : v >= 98 ? 'up' : v > 0 ? 'partial' : 'down');
+  const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  function upTitleOf(n, i) {
+    const up = n.uptime;
+    if (!up || !Array.isArray(up.bars)) return '';
+    const v = i < up.bars.length ? up.bars[i] : null;
+    const bs = new Date((up.from + i * up.bucket) * 1000);
+    const be = new Date((up.from + (i + 1) * up.bucket) * 1000);
+    const when = `${pad(bs.getMonth() + 1)}-${pad(bs.getDate())} ${hhmm(bs)}–${hhmm(be)}`;
+    if (v == null) return `${when} · 尚无数据`;
+    return `${when} · ${v >= 100 ? '全程在线' : v > 0 ? `在线 ${v}%` : '离线'}`;
+  }
+  function uptimeHTML(n) {
+    const up = n.uptime;
+    const bars = up && Array.isArray(up.bars) && up.bars.length === 48 ? up.bars : new Array(48).fill(null);
+    return `<div class="upwrap">
+      <div class="ub-h"><span>近 24 小时在线</span><b>${up && up.pct != null ? Number(up.pct).toFixed(1) + '%' : '—'}</b></div>
+      <div class="ubes">${bars.map((v, i) => `<i class="ub ${upClassOf(up ? v : null)}" title="${esc(upTitleOf(n, i))}"></i>`).join('')}</div>
+    </div>`;
+  }
+
   function cardHTMLOf(n) {
     const loadP = n.cores ? (Number(n.load1) / n.cores) * 100 : 0;
     return `<article class="card ${n.online ? '' : 'off'}" data-id="${n.id}">
@@ -212,6 +234,7 @@
         <div class="out">${ICONS.globe}<span>出站</span><b>${fmtGb(n.monthTxGb)}</b></div>
         <div class="in">${ICONS.globe}<span>入站</span><b>${fmtGb(n.monthRxGb)}</b></div>
       </div>
+      ${uptimeHTML(n)}
       ${latencyHTML(n)}
       <div class="cfoot">
         <span class="up-time">在线 <b>${n.online ? fmtUptime(n.uptimeS) : '—'}</b></span>
@@ -232,6 +255,8 @@
       down: el.querySelector('.nrw.down b'),
       out: el.querySelector('.flowrow .out b'),
       inflow: el.querySelector('.flowrow .in b'),
+      upPct: el.querySelector('.ub-h b'),
+      ubars: [...el.querySelectorAll('.ubes .ub')],
       lat: el.querySelector('.lat'),
       latCount: el.querySelectorAll('.lat-row').length,
       foot: el.querySelector('.cfoot .up-time b'),
@@ -339,6 +364,14 @@
       if (r.down) r.down.textContent = n.online ? fmtSpeed(n.netRxKbps) : '—';
       if (r.out) r.out.textContent = fmtGb(n.monthTxGb);
       if (r.inflow) r.inflow.textContent = fmtGb(n.monthRxGb);
+      if (r.upPct) r.upPct.textContent = n.uptime && n.uptime.pct != null ? Number(n.uptime.pct).toFixed(1) + '%' : '—';
+      if (r.ubars && n.uptime && Array.isArray(n.uptime.bars)) {
+        r.ubars.forEach((bar, i) => {
+          const v = i < n.uptime.bars.length ? n.uptime.bars[i] : null;
+          bar.className = 'ub ' + upClassOf(v);
+          bar.title = upTitleOf(n, i);
+        });
+      }
       if (r.foot) r.foot.textContent = n.online ? fmtUptime(n.uptimeS) : '—';
       if (r.sp) r.sp.textContent = n.online ? '刚刚上报' : '最后在线 ' + timeAgo(n.lastSeen);
       const rows = r.lat ? r.lat.querySelectorAll('.lat-row') : [];
@@ -518,7 +551,7 @@
     state.charts = {};
   }
 
-  const infoRow = (k, v) => `<div class="row"><span>${k}</span><b>${esc(v)}</b></div>`;
+  const infoRow = (k, v) => `<div class="row"><span>${k}</span><b title="${esc(v)}">${esc(v)}</b></div>`;
 
   async function renderDetail() {
     const n = state.node;
@@ -554,11 +587,25 @@
   }
 
   function probeCard(p) {
+    const s = p.stats;
+    const ms = (v) => (v == null ? '—' : `${Number(v).toFixed(1)} <small>ms</small>`);
+    const loss = s && s.loss != null ? s.loss : null;
+    const lossCls = loss == null || loss === 0 ? '' : loss >= 5 ? ' bad' : ' warn';
+    const title = s
+      ? `区间统计：${s.samples} 次探测，成功 ${s.success} 次；P95/P99 为最近秩，抖动为相邻成功样本延迟差的均值`
+      : '所选时间范围内暂无探测样本';
     return `<section class="panel pcard${p.enabled === false ? ' off' : ''}">
       <div class="phead">
         <h4>${esc(p.name)}</h4>
         <span class="ptype">${PROBE_TYPE[p.type] || p.type} · ${esc(probeTarget(p))}</span>
         ${probeBadge(p)}
+      </div>
+      <div class="pstats" title="${esc(title)}">
+        <div class="pstat"><span>平均延迟</span><b>${s ? ms(s.avg) : '—'}</b></div>
+        <div class="pstat"><span>P95</span><b>${s ? ms(s.p95) : '—'}</b></div>
+        <div class="pstat"><span>P99</span><b>${s ? ms(s.p99) : '—'}</b></div>
+        <div class="pstat"><span>抖动</span><b>${s ? ms(s.jitter) : '—'}</b></div>
+        <div class="pstat"><span>丢包率</span><b class="${lossCls}">${loss != null ? `${Number(loss).toFixed(1)} <small>%</small>` : '—'}</b></div>
       </div>
       <div class="cv" id="pcv-${p.id}"><div class="empty">加载中…</div></div>
     </section>`;
@@ -602,7 +649,7 @@
     const onCount = items.filter((p) => p.enabled !== false).length;
     const head = `<div class="lat-head">
       <h4>网络延迟</h4>
-      <span class="phint">${onCount} 个目标在运行${items.length > onCount ? `（${items.length - onCount} 个已停用）` : ''} · 每轮上报探测一次${n.online ? '' : ' · 节点当前离线'}</span>
+      <span class="phint">${onCount} 个目标在运行${items.length > onCount ? `（${items.length - onCount} 个已停用）` : ''} · 每轮上报探测一次 · 指标为所选时间范围统计${n.online ? '' : ' · 节点当前离线'}</span>
       <div class="rtabs">${RANGE_KEYS.map((k) => `<button class="rtab${k === rk ? ' on' : ''}" data-latrange="${k}">${RANGE_LABEL[k]}</button>`).join('')}</div>
     </div>`;
     body.innerHTML = head
@@ -646,6 +693,7 @@
           ${infoRow('虚拟化', n.virt || '—')}${infoRow('运行时长', fmtUptime(n.uptimeS))}
           ${infoRow('内存总量', n.memTotalMb + ' MB')}${infoRow('硬盘总量', n.diskTotalGb + ' GB')}
           ${infoRow('实时网速', '↑ ' + fmtSpeed(n.netTxKbps) + '　↓ ' + fmtSpeed(n.netRxKbps))}${infoRow('最后上报', n.online ? '刚刚' : timeAgo(n.lastSeen))}
+          ${infoRow('Agent 版本', n.agentVersion ? `v${n.agentVersion}${n.agentOutdated ? ' → v' + (n.agentLatest || '新') : ''}${n.updatePending ? '（等待自动更新）' : ''}` : '未上报（旧版，可重新运行安装命令升级）')}${infoRow('节点编号', '#' + n.id)}
         </div>
         <div class="stats3">
           <div class="scard">
@@ -760,6 +808,11 @@
     try { cfg = await api('/api/config'); } catch { /* 忽略 */ }
     applyAppearance(cfg);
     renderUserbox(me);
+    try {
+      const health = await api('/api/health');
+      const ver = $('#app-version');
+      if (ver && health.version) ver.textContent = ' · v' + health.version;
+    } catch { /* 忽略 */ }
 
     if (!me.authenticated && me.publicAccess === false) {
       $('#app').innerHTML = `<div class="empty"><h4>需要登录才能查看</h4>

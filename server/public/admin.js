@@ -48,7 +48,7 @@
     const { nodes } = await api('/api/admin/nodes');
     const tb = $('#nodeTbl tbody');
     if (!nodes.length) {
-      tb.innerHTML = '<tr><td colspan="5" style="color:#9aa3ad">还没有节点，先在上面新建一个。</td></tr>';
+      tb.innerHTML = '<tr><td colspan="6" style="color:#9aa3ad">还没有节点，先在上面新建一个。</td></tr>';
       return;
     }
     tb.innerHTML = nodes.map((n) => `
@@ -59,8 +59,12 @@
         </div></td>
         <td>${n.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>'}${n.enabled ? '' : ' <span class="badge">已禁用</span>'}</td>
         <td style="color:#5b6572">${esc(n.os || '—')}</td>
+        <td style="color:#5b6572;white-space:nowrap">${n.agentVersion
+          ? `v${esc(n.agentVersion)}${n.agentOutdated ? ` <span class="badge${n.updatePending ? '' : ' off'}" title="${n.updatePending ? '已请求更新，等待节点下一次上报时执行' : `可更新到 v${esc(n.agentLatest || '')}`}">${n.updatePending ? '待更新' : '可更新'}</span>` : ''}`
+          : '<span style="color:#9aa3ad" title="旧版 Agent 不上报版本号，也无法远程更新；重新运行安装命令即可升级">旧版</span>'}</td>
         <td style="color:#5b6572" title="${fmtTime(n.lastSeen)}">${timeAgo(n.lastSeen)}</td>
         <td style="text-align:right;white-space:nowrap">
+          ${n.agentOutdated ? `<button class="btn ${n.updatePending ? 'ghost' : ''} sm" data-act="update" data-id="${n.id}" title="节点下一次上报时会自动下载 v${esc(n.agentLatest || '')} 并重启 Agent，期间可能短暂离线；失败会在下一轮自动重试">${n.updatePending ? '重试更新' : '更新 Agent'}</button>` : ''}
           <button class="btn ghost sm" data-act="install" data-id="${n.id}">安装命令</button>
           <button class="btn ghost sm" data-act="toggle" data-id="${n.id}">${n.enabled ? '禁用' : '启用'}</button>
           <button class="btn ghost sm" data-act="rename" data-id="${n.id}">编辑</button>
@@ -302,6 +306,11 @@
         } else if (btn.dataset.act === 'toggle') {
           await api(`/api/admin/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !node.enabled }) });
           await loadNodes();
+        } else if (btn.dataset.act === 'update') {
+          if (!confirm(`向「${node.name}」下发 Agent 更新？\n\n节点会在下一次上报时自动下载 v${node.agentLatest || '新版本'} 并重启 Agent，期间可能短暂离线；若节点当前离线则会等它上线后再执行。`)) return;
+          const r = await api(`/api/admin/nodes/${id}`, { method: 'PATCH', body: JSON.stringify({ updateAgent: true }) });
+          await loadNodes();
+          alert(r.pending ? `已向「${node.name}」下发更新请求，等待节点回报版本号。` : '更新请求已发送。');
         } else if (btn.dataset.act === 'rename') {
           openNodeEdit(node);
         } else if (btn.dataset.act === 'del') {
@@ -435,6 +444,52 @@
     } catch (err) { toast($('#appMsg'), err.message, false); }
   });
 
+  async function loadVersion() {
+    try {
+      const h = await api('/api/health');
+      const pv = $('#panelVer'); if (pv) pv.textContent = 'v' + h.version;
+      const av = $('#agentLatestVer'); if (av) av.textContent = 'v' + h.agentVersion;
+      const foot = $('#app-version'); if (foot) foot.textContent = ' · v' + h.version;
+    } catch { /* 忽略 */ }
+  }
+
+  $('#checkUpdate').addEventListener('click', async () => {
+    const btn = $('#checkUpdate');
+    const msg = $('#updateMsg');
+    const box = $('#updateBox');
+    btn.disabled = true;
+    msg.style.color = 'var(--muted)';
+    msg.textContent = '正在检查…';
+    box.style.display = 'none';
+    try {
+      const r = await api('/api/admin/update-check');
+      if (!r.latest) {
+        msg.style.color = '#b4540a';
+        msg.textContent = '检查失败：' + (r.error || '没有获取到版本信息');
+        box.style.display = '';
+        box.innerHTML = `可稍后重试，或直接查看 <a href="https://github.com/zihaocx/nodelens/releases" target="_blank" rel="noopener" style="color:var(--accent)">GitHub Releases</a>。`;
+        return;
+      }
+      if (r.hasUpdate) {
+        msg.style.color = '#b4540a';
+        msg.textContent = `发现新版本 v${esc(r.latest)}（当前 v${esc(r.current)}）`;
+        box.style.display = '';
+        box.innerHTML = `<div>升级命令：<code>${esc(r.upgrade)}</code>（在部署目录执行；数据卷 ./data 会保留）</div>
+          <div style="margin-top:4px"><a href="${esc(r.releaseUrl)}" target="_blank" rel="noopener" style="color:var(--accent)">查看 Release 发布说明 →</a></div>`;
+      } else {
+        msg.style.color = '#15803d';
+        msg.textContent = r.latest === r.current
+          ? `当前已是最新版本 v${esc(r.current)}`
+          : `当前版本 v${esc(r.current)} 已经很新（最新 Release 是 v${esc(r.latest)}）`;
+      }
+    } catch (err) {
+      msg.style.color = '#c02525';
+      msg.textContent = '检查失败：' + err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   $('#logout').addEventListener('click', async () => {
     await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
     location.href = '/login.html?next=/admin.html';
@@ -443,7 +498,7 @@
   (async function boot() {
     const me = await api('/api/me');
     $('#who').textContent = me.username;
-    await Promise.all([loadNodes(), loadProbes(), loadUsers(), loadSettings(), loadCountries()]);
+    await Promise.all([loadNodes(), loadProbes(), loadUsers(), loadSettings(), loadCountries(), loadVersion()]);
     setInterval(() => { loadNodes().catch(() => {}); }, 20000);
   })();
 })();

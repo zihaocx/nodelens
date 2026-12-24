@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS nodes (
   enabled INTEGER NOT NULL DEFAULT 1,
   sort INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL DEFAULT 0
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  agent_version TEXT NOT NULL DEFAULT '',
+  update_requested INTEGER NOT NULL DEFAULT 0,
+  update_requested_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS metrics (
@@ -140,6 +143,9 @@ CREATE TABLE IF NOT EXISTS settings (
   const cols = db.prepare('PRAGMA table_info(nodes)').all().map((c) => c.name);
   if (cols.length && !cols.includes('country')) db.exec("ALTER TABLE nodes ADD COLUMN country TEXT NOT NULL DEFAULT ''");
   if (cols.length && !cols.includes('timezone')) db.exec("ALTER TABLE nodes ADD COLUMN timezone TEXT NOT NULL DEFAULT ''");
+  if (cols.length && !cols.includes('agent_version')) db.exec("ALTER TABLE nodes ADD COLUMN agent_version TEXT NOT NULL DEFAULT ''");
+  if (cols.length && !cols.includes('update_requested')) db.exec('ALTER TABLE nodes ADD COLUMN update_requested INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('update_requested_at')) db.exec('ALTER TABLE nodes ADD COLUMN update_requested_at INTEGER NOT NULL DEFAULT 0');
 }
 function getSetting(k, def) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
@@ -183,7 +189,9 @@ const nodeQ = {
   setEnabled: db.prepare('UPDATE nodes SET enabled = ? WHERE id = ?'),
   setSort: db.prepare('UPDATE nodes SET sort = ? WHERE id = ?'),
   setCountry: db.prepare('UPDATE nodes SET country = ? WHERE id = ?'),
-  touch: db.prepare('UPDATE nodes SET last_seen = ? WHERE id = ?'),
+  touch: db.prepare(`UPDATE nodes SET last_seen = ?, agent_version = CASE WHEN ? <> '' THEN ? ELSE agent_version END WHERE id = ?`),
+  requestUpdate: db.prepare('UPDATE nodes SET update_requested = 1, update_requested_at = ? WHERE id = ?'),
+  clearUpdate: db.prepare('UPDATE nodes SET update_requested = 0 WHERE id = ?'),
   /* 上报里缺字段（空串 / 0）时保留旧值，避免一次不带 meta 的上报把节点信息清空 */
   meta: db.prepare(`UPDATE nodes SET
       os=COALESCE(NULLIF(?, ''), os),
@@ -209,6 +217,8 @@ const metricQ = {
       disk_used_kb=excluded.disk_used_kb, net_rx_bps=excluded.net_rx_bps, net_tx_bps=excluded.net_tx_bps,
       rx_bytes=excluded.rx_bytes, tx_bytes=excluded.tx_bytes, uptime_s=excluded.uptime_s`),
   latest: db.prepare('SELECT * FROM metrics WHERE node_id = ? ORDER BY ts DESC LIMIT 1'),
+  /* 24 小时在线状态条：只取上报时间戳，覆盖区间由服务端合并计算 */
+  tsRange: db.prepare('SELECT ts FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts'),
   range: db.prepare(`SELECT (ts - (ts % ?)) AS t, AVG(cpu) AS cpu, AVG(load1) AS load1, AVG(mem_used_kb) AS mem_used_kb,
       AVG(swap_used_kb) AS swap_used_kb, AVG(disk_used_kb) AS disk_used_kb,
       AVG(net_rx_bps) AS net_rx_bps, AVG(net_tx_bps) AS net_tx_bps,
@@ -264,6 +274,27 @@ const probeLatQ = {
     JOIN (SELECT probe_id, MAX(ts) AS mts FROM probe_latency WHERE node_id = ? GROUP BY probe_id) m
       ON m.probe_id = l.probe_id AND m.mts = l.ts
     WHERE l.node_id = ?`),
+  /* 所选时间范围内的延迟分布：均值、P95/P99（最近秩）、抖动（相邻成功样本差的均值）、丢包按样本数统计 */
+  stats: db.prepare(`WITH s AS (
+      SELECT probe_id, ts, lat_avg,
+             LAG(lat_avg) OVER (PARTITION BY probe_id ORDER BY ts) AS prev
+        FROM probe_latency WHERE node_id = ? AND ts >= ?
+    ), a AS (
+      SELECT probe_id, COUNT(*) AS n,
+             SUM(CASE WHEN lat_avg IS NULL THEN 1 ELSE 0 END) AS fail,
+             AVG(lat_avg) AS avg,
+             AVG(CASE WHEN lat_avg IS NOT NULL AND prev IS NOT NULL THEN ABS(lat_avg - prev) END) AS jitter
+        FROM s GROUP BY probe_id
+    ), r AS (
+      SELECT probe_id, lat_avg,
+             ROW_NUMBER() OVER (PARTITION BY probe_id ORDER BY lat_avg) AS rn
+        FROM s WHERE lat_avg IS NOT NULL
+    )
+    SELECT a.probe_id, a.n, a.fail, a.avg, a.jitter,
+           MAX(CASE WHEN r.rn = ((a.n - a.fail) * 95 + 99) / 100 THEN r.lat_avg END) AS p95,
+           MAX(CASE WHEN r.rn = ((a.n - a.fail) * 99 + 99) / 100 THEN r.lat_avg END) AS p99
+      FROM a LEFT JOIN r ON r.probe_id = a.probe_id
+     GROUP BY a.probe_id`),
   prune: db.prepare('DELETE FROM probe_latency WHERE ts < ?'),
   delProbe: db.prepare('DELETE FROM probe_latency WHERE probe_id = ?'),
   /* 仪表盘卡片用：每个节点每个目标的平均延迟与丢包率 */

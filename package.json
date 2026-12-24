@@ -1,0 +1,14 @@
+{
+  "name": "nodelens",
+  "version": "1.1.0",
+  "private": true,
+  "description": "NodeLens — 轻量、零依赖、开源自托管 VPS 节点监控面板",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server/src/server.js",
+    "test": "node --test tests/server.test.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

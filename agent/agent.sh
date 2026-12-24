@@ -4,6 +4,7 @@
 #   sh agent.sh --once        采集并上报一次，打印结果
 #   sh agent.sh              持续运行（默认 15 秒一轮，网速取 3 秒窗口的瞬时值）
 
+AGENT_VERSION="1.0.0"
 CONF_FILE="${NODELENS_CONF:-/etc/nodelens/agent.env}"
 STATE_DIR="${NODELENS_STATE:-/var/lib/nodelens}"
 PING_INTERVAL=300          # 延迟探测间隔（秒），其余轮次复用上次结果
@@ -325,7 +326,8 @@ report() {
     "$(json_escape "$model")" "${cores:-1}" "${mem_total_mb:-0}" "${disk_total_gb:-0}" \
     "$(json_escape "$ip4")" "$(json_escape "$ip6")" "$(json_escape "$tz")")
 
-  body=$(printf '{"agent":2,"meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
+  body=$(printf '{"agent":2,"agentVersion":"%s","meta":%s,"metrics":{"cpu":%s,"load1":%s,"load5":%s,"load15":%s,"memUsedMb":%s,"memTotalMb":%s,"swapUsedMb":%s,"diskUsedGb":%s,"diskTotalGb":%s,"netRxKbps":%s,"netTxKbps":%s,"rxBytes":%s,"txBytes":%s,"uptimeS":%s},"latency":%s,"probes":%s}' \
+    "$AGENT_VERSION" \
     "$meta" "${cpu:-0}" "${load1:-0}" "${load5:-0}" "${load15:-0}" "${mem_used_mb:-0}" "${mem_total_mb:-0}" "${swap_used_mb:-0}" \
     "${disk_used_gb:-0}" "${disk_total_gb:-0}" "${net_rx_kbps:-0}" "${net_tx_kbps:-0}" "${rx:-0}" "${tx:-0}" "${uptime:-0}" "$lat" "${probes:-[]}")
 
@@ -336,17 +338,75 @@ report() {
   elif command -v wget >/dev/null 2>&1; then
     tf=$(mktemp)
     printf '%s' "$body" > "$tf"
-    wget -q -T 20 -O - --header="Authorization: Bearer $TOKEN" \
-      --header='Content-Type: application/json' --post-file="$tf" "$SERVER/api/ingest" || { rm -f "$tf"; log "上报失败"; return 1; }
+    resp=$(wget -q -T 20 -O - --header="Authorization: Bearer $TOKEN" \
+      --header='Content-Type: application/json' --post-file="$tf" "$SERVER/api/ingest" 2>&1) || { rm -f "$tf"; log "上报失败: $resp"; return 1; }
     rm -f "$tf"
   else
     log "缺少 curl/wget"; return 1
   fi
+  # 服务端在响应里下发更新指令（仅当后台点了「一键更新」且当前版本落后）
+  upd=$(requested_update "${resp:-}")
+  if [ -n "$upd" ]; then apply_update "$upd" || true; fi
   return 0
+}
+
+# ---------- 自动更新 ----------
+# 从上报表的 JSON 响应里提取 "update":"x.y.z"；没有指令时输出空
+requested_update() {
+  case "$1" in
+    *'"update":"'*) ;;
+    *) return 0 ;;
+  esac
+  printf '%s' "$1" | sed -n 's/.*"update":"\([0-9][0-9.]*\)".*/\1/p' | head -n1
+}
+
+# 下载新版 agent，校验后原子替换并重启自身；失败时只记录日志，下一轮上报会再次收到指令并重试
+apply_update() {
+  upd_target="$1"
+  [ -n "$upd_target" ] || return 0
+  [ "$upd_target" != "$AGENT_VERSION" ] || return 0
+  upd_self="$0"
+  if [ ! -f "$upd_self" ] || [ ! -w "$upd_self" ]; then
+    log "收到更新指令 v$upd_target，但无法写入 $upd_self（请手动重新安装）"
+    return 1
+  fi
+  upd_tmp="${upd_self}.new.$$"
+  log "收到更新指令 v$AGENT_VERSION -> v$upd_target，开始更新"
+  upd_ok=0
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -m 30 "$SERVER/agent.sh" -o "$upd_tmp" 2>/dev/null && upd_ok=1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 30 -O "$upd_tmp" "$SERVER/agent.sh" 2>/dev/null && upd_ok=1
+  fi
+  if [ "$upd_ok" != "1" ] || [ ! -s "$upd_tmp" ]; then
+    rm -f "$upd_tmp"
+    log "更新失败：下载 $SERVER/agent.sh 失败，下一轮重试"
+    return 1
+  fi
+  # 必须确实是 NodeLens agent，且版本号与下发指令一致，避免代理错误页或半截文件把脚本弄坏
+  if [ "$(head -n1 "$upd_tmp" 2>/dev/null)" != '#!/bin/sh' ] \
+     || ! grep -q 'NodeLens agent' "$upd_tmp" 2>/dev/null \
+     || ! grep -qF "AGENT_VERSION=\"$upd_target\"" "$upd_tmp" 2>/dev/null; then
+    rm -f "$upd_tmp"
+    log "更新失败：下载内容校验不通过，已放弃（当前版本 v$AGENT_VERSION）"
+    return 1
+  fi
+  chmod 755 "$upd_tmp" 2>/dev/null || true
+  if ! mv -f "$upd_tmp" "$upd_self"; then
+    rm -f "$upd_tmp"
+    log "更新失败：无法替换 $upd_self"
+    return 1
+  fi
+  log "已更新到 v$upd_target"
+  if [ "${NL_ONCE:-0}" = "1" ]; then return 0; fi
+  # 原子替换后重新执行自身，新脚本立即生效（PID 不变，systemd/openrc 无需介入）
+  exec /bin/sh "$upd_self"
 }
 
 case "${1:-}" in
   --once)
+    NL_ONCE=1
+    export NL_ONCE
     report && log "已上报一次"
     ;;
   *)

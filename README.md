@@ -11,12 +11,13 @@
 
 ## 特性
 
-- **仪表盘**：在线数、近 30 天流量、节点卡片（内存 / CPU / 硬盘 / 负载 四格点阵进度、实时上下行、出站/入站流量、各目标延迟、在线时长），5s 自动刷新，且是原地更新 DOM（不会闪白、不会丢滚动位置）
+- **仪表盘**：在线数、近 30 天流量、节点卡片（内存 / CPU / 硬盘 / 负载 四格点阵进度、实时上下行、出站/入站流量、近 24 小时在线状态条、各目标延迟、在线时长、Agent 版本提示），5s 自动刷新，且是原地更新 DOM（不会闪白、不会丢滚动位置）
 - **零外部依赖**：服务端只用 Node 内置模块（`node:http` / `node:crypto` / `node:sqlite`），图表库 ECharts 已内置在 `server/public/vendor/echarts.min.js`，整站离线可用（只有在内置文件缺失时才会回退到 CDN）
-- **详情页**：概况 / 网络延迟 / 网络负载 / 内存使用 / 硬盘使用 五个 Tab，每个图表可独立切换 最近一小时 / 一天 / 一个月 / 一年
-- **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
+- **详情页**：概况 / 网络延迟 / 网络负载 / 内存使用 / 硬盘使用 五个 Tab，每个图表可独立切换 最近一小时 / 一天 / 一个月 / 一年；概况显示 Agent 版本
+- **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线 + 当前范围的 平均 / P95 / P99 / 抖动 / 丢包率，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
-- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令；账号管理；修改密码；数据保留天数与上报间隔
+- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令、查看 Agent 版本并一键更新；面板版本与更新检查、更新日志；账号管理；修改密码；数据保留天数与上报间隔
+- **持续交付**：GitHub Actions 自动测试，并构建 `linux/amd64` / `linux/arm64` 镜像发布到 GHCR；推送 `v*` 标签自动发布 GitHub Release
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
 - **公开面板 + 后台分离**：默认访客免登录即可看仪表盘和各类曲线（只读），右上角点「登录」才进后台；后台「系统设置」里可以关掉公开访问
@@ -49,12 +50,15 @@
 
 ```bash
 git clone https://github.com/zihaocx/nodelens.git && cd nodelens
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 # 打开 http://<服务器IP>:5001
 docker compose exec nodelens cat /data/initial-admin.txt   # 首次启动生成的 admin 密码
 docker compose logs nodelens | grep 已创建                  # 日志里也打印了一次
 ```
 
+> 默认直接从 GHCR 拉取预构建的多架构镜像（`ghcr.io/zihaocx/nodelens:latest`）。想直接从当前源码本地构建：把第二行换成 `docker compose up -d --build` 即可。
+>
 > 面板默认**访客可看**（只读），右上角点「登录」才进后台；不需要公开的话在「后台 → 系统设置」里关掉「允许访客免登录查看面板」。
 >
 > 密码文件在容器的 `/data` 目录（不是 `/app/data`），对应宿主机的 `./data/`。
@@ -79,6 +83,8 @@ PORT=5001 DATA_DIR=./data node src/server.js
 | `ADMIN_USER` / `ADMIN_PASS` | `admin` / 随机 | 首次启动创建的管理员（`ADMIN_PASS` 只在**还没有任何账号**时生效） |
 | `TRUST_PROXY` | 空 | 设为 `1` 时信任 `X-Forwarded-For`（放在 nginx 后面时打开） |
 | `SITE_NAME` | `NodeLens` | 页面标题 |
+| `GITHUB_TOKEN` | 空 | 可选的 GitHub token，仅用于后台「检查更新」请求 GitHub API 时提高额度（匿名也能用，额度较低） |
+| `RELEASE_REPO` | `zihaocx/nodelens` | 后台「检查更新」查询的仓库（一般不用改） |
 
 > 反向代理：把 `/` 直接代理到 `http://127.0.0.1:5001` 即可，建议同时打开 `TRUST_PROXY=1` 并把数据目录挂到宿主机。
 
@@ -86,9 +92,11 @@ PORT=5001 DATA_DIR=./data node src/server.js
 
 ```bash
 cd nodelens
-git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.1.0`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -157,6 +165,42 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ![admin probes](docs/admin-probes.png)
 
+## 延迟质量与在线状态条
+
+- **延迟质量（v1.1.0）**：详情页「网络延迟」每个目标卡顶部新增平均延迟、P95、P99、抖动、丢包率五项指标，跟随页面当前选中的时间范围（最近一小时 / 一天 / 一个月 / 一年）重新统计。
+  - P95 / P99 用最近秩（nearest-rank）计算，至少表示「95% / 99% 的成功探测延迟不超过该值」；
+  - 抖动 = 同一目标相邻两次成功探测的延迟差绝对值求平均（跨过失败样本时只取相邻的两次成功值）；
+  - 丢包率 = 超时（结果为空）的探测次数 / 总探测次数；丢包率大于 0% 标黄，达到 5% 标红；
+  - 接口：`GET /api/node/:id/probes?range=` 返回的每个 item 多了 `stats: { samples, success, loss, avg, p95, p99, jitter }`，没有样本时 `stats` 为 `null`。
+- **近 24 小时在线状态条（v1.1.0）**：每张节点卡片新增 48 个小格，每格 30 分钟。绿色 = 该段全程在线，黄色 = 该段部分时间在线，红色 = 该段离线，灰色 = 节点尚未创建 / 还没有数据；鼠标悬停可看具体时间段和在线百分比。右侧百分比是整个 24 小时窗口的在线率。
+  - 口径：每次上报视为覆盖一个在线窗口（窗口内没有下一次上报即离线），把窗口与 24 小时区间求并集后分桶；
+  - 新建节点从创建/首次上报时刻开始计算，不会把「建好节点还没装 Agent」的时间算成离线；刚首报的同秒内显示 100%；
+  - `GET /api/nodes` 和 `GET /api/node/:id` 的节点对象带 `uptime: { from, bucket: 1800, bars: [48 个 0–100 或 null], pct }`；服务端缓存 15 秒，有新上报会立刻失效该节点缓存。
+
+## Agent 版本与后台一键更新
+
+- 版本号来源：`agent/agent.sh` 顶部的 `AGENT_VERSION="1.0.0"`。服务端启动时读取仓库里的最新 Agent 版本，不需要在服务端另维护一份；Agent 每次上报会带 `agentVersion`。
+- 后台「节点管理」的节点表新增 **Agent** 列：
+  - 旧版 Agent 不上报版本，显示「旧版」——它无法远程更新，需要在节点上重新执行一次后台的安装命令；升级到 1.0.0 后即可使用以后的一键更新；
+  - 版本落后时出现「更新 Agent」按钮，点击后下发更新请求，按钮变为「待更新 / 重试更新」；节点详情页的「Agent 版本」也会显示当前版本与目标版本。
+- 更新流程：
+  1. 后台 `PATCH /api/admin/nodes/:id`，body `{ "updateAgent": true }`，仅对版本已知且低于最新版的节点生效，写入 `update_requested`；
+  2. 节点下一次上报时，`POST /api/ingest` 的响应多出 `{"update":"<最新版本>"}`（只要节点还是旧版且请求仍挂着，每轮都会带）；
+  3. Agent 从 `${SERVER}/agent.sh` 下载到临时文件，校验首行 shebang、`NodeLens agent` 标记和 `AGENT_VERSION="<目标版本>"` 一致后 `chmod +x` 并原子替换自己，再 `exec /bin/sh` 重启自身（PID 不变）；
+  4. 新版本上报后，服务端发现已达到最新版就自动清除更新请求。下载失败、校验失败、写入失败都会记录到 Agent 日志，并在下一轮上报后自动重试；节点离线时请求会一直保留，等它上线后再执行。
+- 安全提示：更新包目前只做内容标识与版本号校验，不做签名校验，请让面板使用 HTTPS，避免下载链路被篡改；Agent 需要能写自己的脚本路径（安装脚本装到 `/opt/nodelens-agent` 并赋予了权限）。
+- `--once` 调试模式下也会下载替换，但不会重新 `exec`（新版本在下次调用时生效）。
+
+## 面板版本、更新检查与更新日志
+
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.1.0`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
+  - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
+  - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
+  - 有更新时会在后台显示升级命令 `docker compose pull && docker compose up -d` 和 Release 链接。
+- 更新日志：`CHANGELOG.md` 是唯一来源，`GET /api/changelog` 返回正文，页面 `/changelog.html` 在浏览器里渲染；仪表盘页脚和后台「更新日志」按钮都可进入。Docker 镜像会包含 `CHANGELOG.md`。
+- 发版时请同时更新 `server/src/version.js` 的 `APP_VERSION` 和 `CHANGELOG.md` 顶部对应的 `## vX.Y.Z · 日期` 小节。
+
 ## 外观：壁纸与毛玻璃
 
 后台 →「外观」：
@@ -174,6 +218,26 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 - 想用代码改：`PATCH /api/admin/settings`，body 里带 `wallpaperUrl` / `glass` / `glassOpacity`。
 
 
+## CI/CD 与发布
+
+工作流在 `.github/workflows/ci-cd.yml`：
+
+| 触发 | 行为 |
+| --- | --- |
+| Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
+| push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.1.0`、`1.1`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
+
+镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：
+
+1. 更新 `server/src/version.js` 的 `APP_VERSION` 和 `CHANGELOG.md`（标题格式 `## vX.Y.Z · YYYY-MM-DD`），提交并推到 `main`；
+2. 打标签并推送：`git tag -a vX.Y.Z -m "NodeLens vX.Y.Z" && git push origin vX.Y.Z`；
+3. 打开仓库 Actions 确认 `Test, build and release` 工作流通过，Release 与 GHCR 镜像出现；
+4. 在部署机执行 `cd /root/nodelens && docker compose pull && docker compose up -d`，然后检查 `/api/health` 的 `version`。
+
+> GHCR 新包默认可能需要认证：如果部署机匿名 `docker compose pull` 提示 `unauthorized`，在 GitHub 仓库的 Packages 设置中把 `nodelens` 包设为 Public，或在部署机 `docker login ghcr.io` 后重试。使用 `docker compose up -d --build` 本地构建不依赖 GHCR。
+
 ## 工作原理
 
 ```
@@ -187,6 +251,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 ```json
 {
   "agent": 2,
+  "agentVersion": "1.0.0",
   "meta": { "name": "HK-HKG-01", "os": "Debian 12", "kernel": "6.1.0-18-amd64", "virt": "kvm",
             "cpuModel": "AMD EPYC 7B13", "cores": 2, "memTotalMb": 1966, "diskTotalGb": 29,
             "ip4": "1.2.3.4", "ip6": "", "timezone": "Asia/Hong_Kong" },
@@ -207,7 +272,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 `netRxKbps` / `netTxKbps` 是瞬时速率（KB/s，每秒字节数），`rxBytes` / `txBytes` 是网卡累计字节数（服务端做差分后求和，用于区间与月度流量统计）。
 
-`agent` 字段标记上报协议版本：`2` 表示网速用 KB/s（当前 agent）。不带这个字段的旧 agent 上报的是 **kbit/s**，服务端会自动按旧协议换算，历史数据仍然一致，升级服务器不需要动旧 agent——但想要实时网速，还是要把 agent 也更新一遍。
+`agent` 字段标记上报协议版本：`2` 表示网速用 KB/s（当前 agent）。不带这个字段的旧 agent 上报的是 **kbit/s**，服务端会自动按旧协议换算，历史数据仍然一致，升级服务器不需要动旧 agent——但想要实时网速、在线状态条所需的版本信息与一键更新，还是要把 agent 也更新一遍。`agentVersion` 是 Agent 自报的版本号（旧版可省略）；`POST /api/ingest` 在后台点了更新且节点仍落后时返回 `{"ok":true,...,"update":"1.1.0"}`。
 
 `timezone` 可选，用于在节点名看不出地区时自动识别国旗（`/etc/timezone` 的内容，如 `Europe/Berlin`）。
 
@@ -215,23 +280,26 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| GET | `/api/health` | 健康检查：`{ ok, ts, version, agentVersion }`（公开） |
+| GET | `/api/changelog` | `CHANGELOG.md` 原文（公开） |
 | POST | `/api/login` | `{username,password}`，成功下发 `HttpOnly` 会话 Cookie |
 | POST | `/api/logout` | 注销 |
 | GET | `/api/me` | 当前登录用户 |
 | GET | `/api/config` | 公开配置：`publicAccess`、`wallpaperUrl`、`glass`、`glassOpacity`（访客可读） |
 | POST | `/api/ingest` | agent 上报（Bearer node token，无需登录） |
-| GET | `/api/nodes` | 节点列表与最新指标 |
-| GET | `/api/node/:id` | 单节点详情 |
+| GET | `/api/nodes` | 节点列表与最新指标，含 `uptime` 24h 状态条与 `agentVersion / agentOutdated / updatePending` |
+| GET | `/api/node/:id` | 单节点详情（同上） |
 | GET | `/api/node/:id/series?range=` | 时间序列（`1h` `1d` `1M` `1Y`） |
 | GET | `/api/node/:id/latency?range=` | 各线路延迟 |
-| GET | `/api/node/:id/probes?range=` | 各延迟目标序列（登录态） |
+| GET | `/api/node/:id/probes?range=` | 各延迟目标序列与 `stats`（平均 / P95 / P99 / 抖动 / 丢包率） |
 | GET | `/api/agent/probes.txt` | agent 拉取延迟目标清单（Bearer node token，制表符分隔） |
 | GET/POST | `/api/admin/probes` | 延迟目标列表 / 新建 |
 | PATCH/DELETE | `/api/admin/probes/:id` | 启用停用 / 删除（含历史数据） |
 | GET/POST | `/api/admin/nodes` | 节点列表 / 新建 |
 | PATCH | `/api/admin/nodes/order` | 拖动排序，body `{ids:[3,1,2]}` |
 | GET | `/api/admin/countries` | 国家代码与中文名（后台下拉框用） |
-| PATCH/DELETE | `/api/admin/nodes/:id` | 改名 / 停用 / 指定国家（`{country:"hk"}`，空串恢复自动）/ 删除（含 token 重置、禁用） |
+| PATCH/DELETE | `/api/admin/nodes/:id` | 改名 / 停用 / 指定国家（`{country:"hk"}`，空串恢复自动）/ 下发 Agent 更新（`{updateAgent:true}`）/ 删除（含 token 重置、禁用） |
+| GET | `/api/admin/update-check` | 检查 GitHub 最新 Release 并与当前面板版本比较（管理员） |
 | GET/POST/DELETE | `/api/admin/users` | 账号管理 |
 | POST | `/api/admin/password` | 修改自己的密码 |
 | GET/PATCH | `/api/admin/settings` | 数据保留天数、上报间隔 |
@@ -242,12 +310,15 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 ```
 nodelens/
+├── .github/workflows/ci-cd.yml        # 测试 + 多架构 GHCR 镜像 + Release
+├── tests/server.test.js              # 零依赖集成测试（mock GitHub API + 临时 SQLite）
+├── CHANGELOG.md / .env.example
 ├── server/
-│   ├── src/{server.js,db.js,auth.js,country.js}
-│   └── public/{index.html,login.html,admin.html,style.css,app.js,admin.js,flags/,vendor/echarts.min.js,wallpaper-demo.jpg}
+│   ├── src/{server.js,db.js,auth.js,country.js,version.js}
+│   └── public/{index.html,login.html,admin.html,changelog.html,style.css,app.js,admin.js,flags/,vendor/echarts.min.js,wallpaper-demo.jpg}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}
-├── Dockerfile / docker-compose.yml
+├── Dockerfile / docker-compose.yml / package.json
 ```
 
 ## 常见问题
@@ -274,10 +345,10 @@ docker compose exec nodelens node scripts/reset-admin.js 新密码 用户名    
 **怎么更新到最新版？**
 
 ```bash
-cd nodelens && git pull && docker compose up -d --build
+cd nodelens && docker compose pull && docker compose up -d
 ```
 
-数据在 `./data/`，重建容器不会丢。
+数据在 `./data/`，重建容器不会丢。拉取失败或想用当前源码时：`docker compose up -d --build`。升级后 Agent 版本与一键更新见上文「Agent 版本与后台一键更新」；旧版 Agent 需要重新执行一次安装命令。
 
 **端口 5001 被占用？** 改 `docker-compose.yml` 里的 `"5001:5000"`（右边那个 5000 别动，是容器内端口）。
 
@@ -301,9 +372,12 @@ ps -eo pid,cmd | grep '[n]odelens-agent'
 
 ## Roadmap
 
+- [x] 延迟质量统计（平均 / P95 / P99 / 抖动 / 丢包率）与近 24 小时在线状态条
+- [x] Agent 版本上报与后台一键更新、面板更新检查、更新日志
+- [x] GitHub Actions 测试 + 多架构 GHCR 镜像 + 标签 Release 自动化
 - [ ] WebSocket / SSE 实时推送，替代轮询
 - [ ] 通知：离线、CPU/内存/硬盘阈值（Telegram / 邮件 / Webhook）
-- [ ] 节点分组与自定义排序、公开只读面板
+- [ ] 节点分组
 - [ ] 保留策略：按小时聚合，长期数据归档
 
 ## License

@@ -1,7 +1,8 @@
 services:
   nodelens:
+    # 默认直接拉取 GitHub Actions 构建好的多架构镜像；没有镜像源时也可 `docker compose up -d --build` 本地构建
+    image: ghcr.io/zihaocx/nodelens:${NODELENS_TAG:-latest}
     build: .
-    image: nodelens:latest
     container_name: nodelens
     restart: unless-stopped
     ports:
@@ -13,5 +14,7 @@ services:
       - ADMIN_USER=admin
       # 固定初始密码：在项目目录新建 .env 写 ADMIN_PASS=你的密码（只在该 data 目录首次建库时生效）
       - ADMIN_PASS=${ADMIN_PASS:-}
+      # 可选：后台「检查更新」时提高 GitHub API 额度（不设置也能用）
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - TZ=Asia/Shanghai
     mem_limit: 256m

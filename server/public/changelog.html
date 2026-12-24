@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>更新日志 · NodeLens</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico" type="image/x-icon">
+</head>
+<body>
+<header class="topbar">
+  <div class="wrap">
+    <a class="brand" href="/"><img class="logo" src="/logo.svg" alt="" width="30" height="30">NodeLens</a>
+    <div class="topstats"><span>更新日志</span></div>
+    <div class="userbox">
+      <span id="cl-version"></span>
+      <a class="linkbtn" href="/">仪表盘</a>
+    </div>
+  </div>
+</header>
+
+<main class="cl-wrap">
+  <section class="panel cl-panel">
+    <h1>NodeLens 更新日志</h1>
+    <p class="cl-sub">内容来自仓库里的 CHANGELOG.md · <a href="https://github.com/zihaocx/nodelens/releases" target="_blank" rel="noopener">在 GitHub 查看 Releases</a></p>
+    <div id="cl-content"><div class="empty">加载中…</div></div>
+  </section>
+</main>
+
+<footer class="foot wrap">NodeLens · 开源自托管 VPS 探针 · <a class="foot-link" href="/">返回仪表盘</a></footer>
+
+<script>
+'use strict';
+(async () => {
+  const el = document.getElementById('cl-content');
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  function render(md) {
+    const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+    let out = '', list = false, code = false;
+    let para = [];
+    const flushP = () => { if (para.length) { out += '<p>' + inline(para.join(' ')) + '</p>'; para = []; } };
+    const closeList = () => { if (list) { out += '</ul>'; list = false; } };
+    for (const raw of lines) {
+      const line = raw;
+      if (/^```/.test(line.trim())) {
+        flushP();
+        if (code) { out += '</code></pre>'; code = false; } else { closeList(); out += '<pre class="cl-code"><code>'; code = true; }
+        continue;
+      }
+      if (code) { out += esc(line) + '\n'; continue; }
+      if (/^\s*[-*]\s+/.test(line)) {
+        flushP();
+        if (!list) { out += '<ul class="cl-list">'; list = true; }
+        out += '<li>' + inline(line.replace(/^\s*[-*]\s+/, '')) + '</li>';
+        continue;
+      }
+      if (/^\s*$/.test(line)) { flushP(); closeList(); continue; }
+      closeList(); flushP();
+      if (/^###\s+/.test(line)) out += '<h3>' + inline(line.replace(/^###\s+/, '')) + '</h3>';
+      else if (/^##\s+/.test(line)) out += '<h2>' + inline(line.replace(/^##\s+/, '')) + '</h2>';
+      else if (/^#\s+/.test(line)) out += '<h1>' + inline(line.replace(/^#\s+/, '')) + '</h1>';
+      else para.push(line.trim());
+    }
+    flushP(); closeList();
+    if (code) out += '</code></pre>';
+    return out;
+  }
+  try {
+    const [cl, health] = await Promise.all([
+      fetch('/api/changelog', { credentials: 'same-origin' }).then((r) => r.json()),
+      fetch('/api/health', { credentials: 'same-origin' }).then((r) => r.json()).catch(() => ({})),
+    ]);
+    if (health && health.version) document.getElementById('cl-version').textContent = '当前版本 v' + health.version;
+    el.innerHTML = cl.content ? render(cl.content) : '<div class="empty">暂无更新日志</div>';
+  } catch (e) {
+    el.innerHTML = '<div class="empty">更新日志加载失败，请稍后刷新重试</div>';
+  }
+})();
+</script>
+</body>
+</html>
