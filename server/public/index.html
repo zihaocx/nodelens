@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>仪表盘 · NodeLens</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.ico" type="image/x-icon">
 <!-- 图表库按需加载（见 app.js 的 ensureEcharts）：不阻塞首屏，仪表盘先出卡片，图等到库到位再画 -->
 </head>
 <body>
 <header class="topbar">
   <div class="wrap">
-    <a class="brand" href="#/"><span class="logo">N</span>NodeLens</a>
+    <a class="brand" href="#/"><img class="logo" src="/logo.svg" alt="" width="30" height="30">NodeLens</a>
     <div class="topstats">
       <span><i class="dot"></i><b id="s-online">–</b> / <b id="s-total">–</b> 在线</span>
       <span>近 30 天流量 <b id="s-traffic">–</b></span>

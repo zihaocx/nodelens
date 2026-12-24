@@ -14,7 +14,7 @@ button{font:inherit}
 .topbar{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 .topbar .wrap{display:flex;align-items:center;gap:14px;height:56px}
 .brand{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:650;letter-spacing:.2px}
-.brand .logo{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;color:#fff;font-size:12px;font-weight:800;background:linear-gradient(135deg,#2f6fed,#5b9bff)}
+.brand .logo{width:30px;height:30px;border-radius:8px;display:block;flex:none}
 .brand em{font-style:normal;font-size:10px;font-weight:600;color:var(--accent);background:#eaf1ff;border:1px solid #d6e3ff;padding:1px 6px;border-radius:999px}
 .topstats{margin-left:auto;display:flex;align-items:center;gap:14px;color:var(--muted);font-size:12px}
 .topstats b{color:var(--txt);font-weight:650}
