@@ -219,6 +219,8 @@ const metricQ = {
   latest: db.prepare('SELECT * FROM metrics WHERE node_id = ? ORDER BY ts DESC LIMIT 1'),
   /* 24 小时在线状态条：只取上报时间戳，覆盖区间由服务端合并计算 */
   tsRange: db.prepare('SELECT ts FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts'),
+  /* 所有节点中最早的一条上报：用于区分「节点离线」和「面板自己没在观测」 */
+  earliest: db.prepare('SELECT MIN(ts) AS ts FROM metrics WHERE ts >= ?'),
   range: db.prepare(`SELECT (ts - (ts % ?)) AS t, AVG(cpu) AS cpu, AVG(load1) AS load1, AVG(mem_used_kb) AS mem_used_kb,
       AVG(swap_used_kb) AS swap_used_kb, AVG(disk_used_kb) AS disk_used_kb,
       AVG(net_rx_bps) AS net_rx_bps, AVG(net_tx_bps) AS net_tx_bps,

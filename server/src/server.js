@@ -243,15 +243,22 @@ function computeUptime(n, tnow = now()) {
   const rows = metricQ.tsRange.all(n.id, from - ONLINE_WINDOW, tnow);
   const cov = new Array(UPTIME_BARS).fill(0);
   const created = n.created_at || from;
+  /* 面板整体没有数据的时段（例如服务器停机/升级）不能算到每个节点头上。
+     以所有节点里最早的一条上报作为全局观测起点；如果只是某个节点没上报，
+     其他节点的数据仍在，它自己的缺失时段依然会如实显示为离线。 */
+  const firstObserved = metricQ.earliest.get(from);
+  const observedFrom = firstObserved && firstObserved.ts
+    ? Math.min(tnow, Math.max(from, firstObserved.ts))
+    : from;
   /* 统计起点：窗口内新建的节点从「首次上报」开始计时，不让后台创建到装好 Agent 的间隙
      被算成离线；早已存在的节点仍按整个 24h 窗口统计，长时间离线会如实显示红色。 */
   let firstTs = Infinity;
   for (const r of rows) if (r.ts < firstTs) firstTs = r.ts;
   if (!rows.length) firstTs = 0;
   let totalStart;
-  if (!rows.length) totalStart = Math.min(tnow, Math.max(from, created));
-  else if (created > from) totalStart = Math.min(tnow, Math.max(created, firstTs));
-  else totalStart = from;
+  if (!rows.length) totalStart = Math.min(tnow, Math.max(observedFrom, created));
+  else if (created > from) totalStart = Math.min(tnow, Math.max(created, firstTs, observedFrom));
+  else totalStart = observedFrom;
   /* 刚创建、首次上报与查询都落在同一秒时还没有经过时间：视为在线 100%，不要显示 — 或 0% */
   if (rows.length && totalStart >= tnow) {
     const bars = emptyBars();
