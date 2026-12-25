@@ -692,7 +692,9 @@ describe('NodeLens v1.2 流量水位线持久化', () => {
     return {
       agent: 2, agentVersion: '1.0.0',
       meta: { name: '重启测试', os: 'Linux', kernel: '6.8', virt: 'kvm', cpuModel: 'x', cores: 1, memTotalMb: 1024, diskTotalGb: 20, ip4: '192.0.2.20', timezone: 'Asia/Shanghai' },
-      metrics: { cpu: 1, load1: 0.1, load5: 0.1, load15: 0.1, memUsedMb: 100, swapUsedMb: 0, diskUsedGb: 1, netRxKbps: 100000, netTxKbps: 1, rxBytes: rx, txBytes: 0, uptimeS: 100 },
+      /* 速率上限项 (netRxKbps × 8192 / 8 × span × 4) 在重启间隔为数秒时仍低于固定下限 512MiB，
+         让分批补记的每轮上限稳定等于 CAP；若用 100000 KB/s，跨 2 秒重启会多算一截、让断言随 CI 耗时抖动 */
+      metrics: { cpu: 1, load1: 0.1, load5: 0.1, load15: 0.1, memUsedMb: 100, swapUsedMb: 0, diskUsedGb: 1, netRxKbps: 1000, netTxKbps: 1, rxBytes: rx, txBytes: 0, uptimeS: 100 },
       probes: [],
     };
   }
