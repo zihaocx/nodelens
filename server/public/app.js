@@ -11,7 +11,10 @@
     { k: 'load', t: '网络负载' }, { k: 'mem', t: '内存使用' }, { k: 'disk', t: '硬盘使用' },
   ];
 
-  const state = { nodes: [], node: null, tab: 'overview', ranges: {}, charts: {}, cache: new Map() };
+  const state = {
+    nodes: [], node: null, tab: 'overview', ranges: {}, charts: {}, cache: new Map(),
+    view: 'dash', me: null, trust: null, trustError: '',
+  };
 
   /* ---------------- 基础工具 ---------------- */
   async function api(path, opts = {}) {
@@ -114,6 +117,93 @@
     return state.cache.get(key);
   }
   const clearCache = () => state.cache.clear();
+
+  /* ================= 数据可信度（公开版） ================= */
+  const TRUST_LABEL = { ok: '数据可信', warn: '部分数据有缺口', bad: '发现数据异常' };
+  const trustNode = (id) => ((state.trust && state.trust.nodes) || []).find((n) => n.id === id) || null;
+  const fmtSize = (bytes) => {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
+    if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB';
+    if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return Math.round(n) + ' B';
+  };
+  const fmtDur = (sec) => {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    if (sec < 60) return sec + ' 秒';
+    const m = Math.floor(sec / 60);
+    if (m < 60) return m + ' 分钟';
+    const h = Math.floor(m / 60), rm = m % 60;
+    if (h < 24) return rm ? `${h} 小时 ${rm} 分钟` : `${h} 小时`;
+    const d = Math.floor(h / 24), rh = h % 24;
+    return rh ? `${d} 天 ${rh} 小时` : `${d} 天`;
+  };
+  const fmtDateTime = (ts) => {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const fmtShortTime = (ts) => {
+    const d = new Date(ts * 1000);
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  function trustBarHTML() {
+    if (!state.trust) {
+      if (state.trustError) {
+        return `<a class="trustbar loading" id="trustPill" href="#/trust"><span class="tb-ico">?</span>
+          <span class="tb-main"><b>数据可信度</b><span>暂时无法获取诊断结果</span></span><span class="tb-more">查看诊断 →</span></a>`;
+      }
+      return `<a class="trustbar loading" id="trustPill" href="#/trust"><span class="tb-ico">…</span>
+        <span class="tb-main"><b>数据可信度</b><span>正在检查数据完整性…</span></span><span class="tb-more">查看诊断 →</span></a>`;
+    }
+    const o = state.trust.overall || { level: 'warn', label: '部分数据有缺口', summary: '' };
+    const ico = o.level === 'ok' ? '✓' : o.level === 'bad' ? '!' : '△';
+    return `<a class="trustbar level-${esc(o.level)}" id="trustPill" href="#/trust" title="查看数据覆盖、上报节奏与流量台账诊断">
+      <span class="tb-ico">${ico}</span>
+      <span class="tb-main"><b>${esc(TRUST_LABEL[o.level] || o.label)}</b><span>${esc(o.summary || '')}</span></span>
+      <span class="tb-more">查看诊断 →</span></a>`;
+  }
+  function trustMiniHTML(id) {
+    const t = trustNode(id);
+    return `<span class="tmin ${t ? esc(t.level) : 'loading'}" data-trust-node="${id}" title="${esc(t ? t.summary : '数据可信度加载中')}">${t ? esc(t.label) : '…'}</span>`;
+  }
+  function applyTrustUI() {
+    const pill = document.getElementById('trustPill');
+    if (pill) pill.outerHTML = trustBarHTML();
+    const chip = document.getElementById('detailTrustChip');
+    if (chip && state.node) {
+      const t = trustNode(state.node.id);
+      if (t) {
+        chip.className = 'chip trust-chip ' + t.level;
+        chip.textContent = '数据可信度：' + t.label;
+        chip.title = t.summary + '（点击查看诊断）';
+      }
+    }
+    document.querySelectorAll('[data-trust-node]').forEach((el) => {
+      const t = trustNode(Number(el.dataset.trustNode));
+      if (!t) return;
+      el.className = 'tmin ' + t.level;
+      el.textContent = t.label;
+      el.title = t.summary;
+    });
+  }
+  let trustInFlight = null;
+  function fetchTrust() {
+    if (trustInFlight) return trustInFlight;
+    trustInFlight = api('/api/trust').then((data) => {
+      state.trust = data;
+      state.trustError = '';
+      applyTrustUI();
+      return data;
+    }).catch((err) => {
+      state.trustError = err.message || '加载失败';
+      applyTrustUI();
+      throw err;
+    }).finally(() => { trustInFlight = null; });
+    return trustInFlight;
+  }
 
   /* ================= 顶部统计 ================= */
   function updateTopbar() {
@@ -238,6 +328,7 @@
       ${latencyHTML(n)}
       <div class="cfoot">
         <span class="up-time">在线 <b>${n.online ? fmtUptime(n.uptimeS) : '—'}</b></span>
+        ${trustMiniHTML(n.id)}
         <span class="sp">${n.online ? '刚刚上报' : '最后在线 ' + timeAgo(n.lastSeen)}</span>
       </div>
     </article>`;
@@ -299,6 +390,7 @@
     </div>`;
 
     $('#app').innerHTML = `
+      ${trustBarHTML()}
       <section class="strip">
         <div class="kpi"><span>节点总数</span><strong id="kpi-total">0<small>台</small></strong></div>
         <div class="kpi"><span>在线 / 全部</span><strong id="kpi-online">0<small>/ 0</small></strong></div>
@@ -566,11 +658,13 @@
           ${n.virt ? `<span class="chip">${esc(n.virt)}</span>` : ''}
           <span class="chip">${n.cores} 核 / ${n.memTotalMb} MB</span>
           ${n.ip4 ? `<span class="chip">${esc(n.ip4)}</span>` : ''}
+          <a class="chip trust-chip loading" id="detailTrustChip" href="#/trust" title="查看数据可信度诊断">数据可信度：…</a>
         </div>
       </div>
       <div class="tabs">${TABS.map((t) => `<button class="tab${t.k === state.tab ? ' on' : ''}" data-tab="${t.k}">${t.t}</button>`).join('')}</div>
       <div id="tab-body"></div>`;
     await renderTab();
+    applyTrustUI();
   }
 
   /* ================= 网络延迟（所有目标统一管理） ================= */
@@ -731,10 +825,149 @@
     }
   }
 
+  /* ================= 数据可信度（公开诊断页） ================= */
+  function trustIssuesHTML(list) {
+    if (!list || !list.length) return '<div class="t-okline">✓ 未发现数据异常</div>';
+    return `<ul class="t-issues">${list.map((i) => `<li class="t-issue ${esc(i.level)}"><i></i><span>${esc(i.text)}</span></li>`).join('')}</ul>`;
+  }
+
+  function trustGapsHTML(n) {
+    const c = n.coverage24h || {};
+    const gaps = c.gaps || [];
+    if (!c.nodeGapCount) return '<div class="t-gaps-none">近 24 小时没有节点自身缺口</div>';
+    if (!gaps.length) return '';
+    return `<details class="t-gaps">
+      <summary>近 24 小时节点自身缺口 ${c.nodeGapCount} 段 · 共 ${fmtDur(c.missingSec)}</summary>
+      <ul>${gaps.map((g) => `<li><span>${fmtShortTime(g.from)} – ${fmtShortTime(g.to)}</span><em>${fmtDur(g.durationSec)}</em></li>`).join('')}</ul>
+      ${c.gapsTruncated ? '<div class="t-small">仅显示最近的部分缺口</div>' : ''}
+    </details>`;
+  }
+
+  function trustNodeHTML(n) {
+    const c24 = n.coverage24h || {};
+    const c30 = n.coverage30d || {};
+    const tr = n.traffic || {};
+    const pct24 = c24.pct == null ? '—' : Number(c24.pct).toFixed(1) + '%';
+    const pct30 = c30.pct == null ? '—' : Number(c30.pct).toFixed(1) + '%';
+    const p30cls = c30.pct != null && c30.pct < 99.5 && !c30.retentionLimited ? 'warn' : '';
+    const p24cls = c24.nodeGapCount ? (c24.pct != null && c24.pct < 50 ? 'bad' : 'warn') : '';
+    const ph = Number(c30.presentHours) || 0;
+    const expD = Number(c30.expectedDays) || 0;
+    const cov30text = expD < 1
+      ? `${ph} / ${Math.round(Number(c30.expectedHours) || 0)} 小时`
+      : `约 ${(ph / 24).toFixed(1)} / ${expD.toFixed(1)} 天`;
+    const retNote = c30.retentionLimited ? ` · 原始样本仅保留 ${c30.retentionDays || '?'} 天` : '';
+    const gapNote = c24.nodeGapCount
+      ? `节点自身缺口 ${c24.nodeGapCount} 段 · 共 ${fmtDur(c24.missingSec)}`
+      : '节点上报连续，无自身缺口';
+    return `<section class="panel tnode level-${esc(n.level)}">
+      <div class="tn-head">
+        <div class="tn-tt">
+          <h4>${esc(n.name)}</h4>
+          ${n.online ? '<span class="st on">在线</span>' : '<span class="st off">离线</span>'}
+          <span class="tlevel ${esc(n.level)}">${esc(n.label)}</span>
+        </div>
+        <div class="tn-sum">${esc(n.summary)}</div>
+      </div>
+      <div class="tn-grid">
+        <div class="tn-cell">
+          <span>近 24 小时观测覆盖率</span>
+          <strong class="${p24cls}">${pct24}</strong>
+          <small>${esc(gapNote)}</small>
+        </div>
+        <div class="tn-cell">
+          <span>近 30 天原始样本覆盖</span>
+          <strong class="${p30cls}">${pct30}</strong>
+          <small>${esc(cov30text + retNote)}${c30.firstTs ? `<br>最早样本 ${fmtShortTime(c30.firstTs)}` : ''}</small>
+        </div>
+        <div class="tn-cell">
+          <span>近 24 小时流量统计</span>
+          <strong class="tstatus ${esc(tr.level || '')}">${esc(tr.status || '—')}</strong>
+          <small>入站 ${fmtSize(tr.rx24hBytes)} · 出站 ${fmtSize(tr.tx24hBytes)}</small>
+        </div>
+      </div>
+      <div class="tn-note">${esc(tr.note || '')}</div>
+      ${trustIssuesHTML(n.issues || [])}
+      ${trustGapsHTML(n)}
+    </section>`;
+  }
+
+  function renderTrustBody(data) {
+    const body = $('#trustBody');
+    if (!body || !data) return;
+    const o = data.overall || {};
+    const counts = o.counts || {};
+    const g = o.globalGaps || [];
+    const shown = g.slice(-6);
+    const globalHTML = g.length ? `<div class="t-global">
+      <div class="t-global-h"><span class="tlevel warn">全局观测缺口</span>
+        <span>近 24 小时共 ${o.globalGapCount || g.length} 段、${fmtDur(o.globalGapSec)}，期间所有节点均无上报（面板未采集或整体网络中断）。这些时段不计入各节点的覆盖率。</span>
+      </div>
+      <ul>${shown.map((x) => `<li><span>${fmtShortTime(x.from)} – ${fmtShortTime(x.to)}</span><em>${fmtDur(x.durationSec)}</em></li>`).join('')}</ul>
+      ${g.length > shown.length ? `<div class="t-small">仅显示最近 ${shown.length} 段</div>` : ''}
+    </div>` : '';
+    const ico = o.level === 'ok' ? '✓' : o.level === 'bad' ? '!' : '△';
+    const nodes = data.nodes || [];
+    body.innerHTML = `
+      <section class="panel thero level-${esc(o.level || 'warn')}">
+        <div class="thero-main">
+          <span class="thero-ico">${ico}</span>
+          <div><h3>${esc(TRUST_LABEL[o.level] || o.label || '数据可信度')}</h3><p>${esc(o.summary || '')}</p></div>
+        </div>
+        <div class="thero-meta">
+          <span>节点 ${counts.total || 0} 台 · 在线 ${counts.online || 0}</span>
+          <span>可信 ${counts.ok || 0} · 有提示 ${counts.warn || 0} · 异常 ${counts.bad || 0}</span>
+          <span>诊断时间 ${fmtDateTime(data.generatedAt)} · v${esc(data.version || '')}</span>
+        </div>
+      </section>
+      ${globalHTML}
+      <div class="t-legend">
+        <span><i class="t-dot ok"></i>可信：上报连续、流量记录正常</span>
+        <span><i class="t-dot warn"></i>基本可信：有数据缺口或待补记提示</span>
+        <span><i class="t-dot bad"></i>数据异常：流量计数存在异常</span>
+      </div>
+      ${nodes.length ? nodes.map(trustNodeHTML).join('') : `<div class="empty-state"><h3>暂无节点</h3><p>后台添加节点并安装 Agent 后，这里会显示每个节点的数据可信度。</p></div>`}
+      <div class="t-footnote">
+        口径说明：近 24 小时覆盖按可观测时间计算，节点自身缺口来自上报中断；全局缺口是所有节点都没有数据的时段，不计入单节点覆盖率。近 30 天覆盖统计原始样本有数据的小时占比，更早的历史流量另存于日聚合中。流量异常保护事件从 v1.2.0 开始记录；旧版 Agent 与运维明细请在后台查看。
+      </div>`;
+  }
+
+  async function renderTrustPage() {
+    state.node = null;
+    state.view = 'trust';
+    clearCharts();
+    const app = $('#app');
+    if (!app) return;
+    app.innerHTML = `
+      <div class="dhead">
+        <a class="back" href="#/">← 返回</a>
+        <span class="sep">|</span>
+        <h2>数据可信度</h2>
+        <span class="sub">这些统计数字是否可信 · 数据覆盖与流量台账诊断</span>
+        <div class="chips">
+          <button class="btn ghost sm" id="trustRefresh" style="height:30px">刷新诊断</button>
+          ${state.me && state.me.authenticated ? '<a class="chip" href="/admin.html#trust">后台明细 →</a>' : ''}
+        </div>
+      </div>
+      <div id="trustBody">${state.trust ? '' : '<div class="panel tnode"><div class="empty">正在检查数据完整性…</div></div>'}</div>`;
+    if (state.trust) renderTrustBody(state.trust);
+    try {
+      const data = await fetchTrust();
+      renderTrustBody(data);
+    } catch (err) {
+      const body = $('#trustBody');
+      if (body) body.innerHTML = `<div class="empty-state"><h3>数据可信度暂时无法加载</h3><p>${esc(err.message || '请稍后点击刷新诊断重试')}</p></div>`;
+    }
+  }
+
   /* ================= 路由 ================= */
   async function route() {
     const hash = location.hash || '#/';
-    if (hash.startsWith('#/node/')) {
+    if (hash === '#/trust') {
+      state.node = null;
+      document.title = '数据可信度 · NodeLens';
+      await renderTrustPage();
+    } else if (hash.startsWith('#/node/')) {
       const [idRaw, tabRaw] = hash.slice(7).split('/');
       const id = Number(idRaw);
       const tab = TABS.some((t) => t.k === tabRaw) ? tabRaw : 'overview';
@@ -743,11 +976,13 @@
       const changedNode = !state.node || state.node.id !== node.id;
       state.node = node;
       state.tab = tab;
+      state.view = 'node';
       if (changedNode) { state.ranges = {}; clearCharts(); }
       await renderDetail();
       document.title = node.name + ' · NodeLens';
     } else {
       state.node = null;
+      state.view = 'dash';
       clearCharts();
       document.title = '仪表盘 · NodeLens';
       renderDash();
@@ -756,6 +991,7 @@
   }
 
   document.addEventListener('click', (e) => {
+    if (e.target.closest('#trustRefresh')) { renderTrustPage().catch((err) => console.error(err)); return; }
     const card = e.target.closest('.card[data-id]');
     if (card) { location.hash = '#/node/' + card.dataset.id; return; }
     if (e.target.closest('[data-back]')) { location.hash = '#/'; return; }
@@ -804,6 +1040,7 @@
   (async function boot() {
     let me = { authenticated: false };
     try { me = await api('/api/me'); } catch { /* 忽略 */ }
+    state.me = me;
     let cfg = {};
     try { cfg = await api('/api/config'); } catch { /* 忽略 */ }
     applyAppearance(cfg);
@@ -822,6 +1059,7 @@
 
     await loadNodes();
     updateTopbar();
+    fetchTrust().catch(() => {});
     await route();
 
     /* 仪表盘 5s 刷新（agent 默认 15s 上报一次），详情页每 60s 刷新，避免图表频繁重绘 */
@@ -829,6 +1067,7 @@
     setInterval(async () => {
       tickCount++;
       try {
+        if (state.view === 'trust') return;
         if (state.node && tickCount % 12 !== 0) return;
         clearCache();
         await loadNodes();
@@ -840,5 +1079,7 @@
         await renderDetail();
       } catch (e) { /* 忽略瞬时错误 */ }
     }, 5000);
+    /* 可信度诊断较重（服务端短缓存），30s 更新一次摘要徽标 */
+    setInterval(() => { fetchTrust().catch(() => {}); }, 30000);
   })();
 })();

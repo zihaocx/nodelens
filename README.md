@@ -12,11 +12,12 @@
 ## 特性
 
 - **仪表盘**：在线数、近 30 天流量、节点卡片（内存 / CPU / 硬盘 / 负载 四格点阵进度、实时上下行、出站/入站流量、近 24 小时在线状态条、各目标延迟、在线时长、Agent 版本提示），5s 自动刷新，且是原地更新 DOM（不会闪白、不会丢滚动位置）
+- **数据可信度诊断（v1.2.0）**：给每个节点的数据做体检并给出「可信 / 基本可信 / 数据异常」结论。前台访客可见：仪表盘顶部状态条、节点卡片/详情页徽标和诊断页 `/#/trust`（全局观测缺口、节点覆盖率、流量统计状态）；后台额外提供上报节奏、流量防呆事件、待补记余量、Agent 状态等完整明细
 - **零外部依赖**：服务端只用 Node 内置模块（`node:http` / `node:crypto` / `node:sqlite`），图表库 ECharts 已内置在 `server/public/vendor/echarts.min.js`，整站离线可用（只有在内置文件缺失时才会回退到 CDN）
 - **详情页**：概况 / 网络延迟 / 网络负载 / 内存使用 / 硬盘使用 五个 Tab，每个图表可独立切换 最近一小时 / 一天 / 一个月 / 一年；概况显示 Agent 版本
 - **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线 + 当前范围的 平均 / P95 / P99 / 抖动 / 丢包率，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
-- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令、查看 Agent 版本并一键更新；面板版本与更新检查、更新日志；账号管理；修改密码；数据保留天数与上报间隔
+- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令、查看 Agent 版本并一键更新；数据可信度明细；面板版本与更新检查、更新日志；账号管理；修改密码；数据保留天数与上报间隔
 - **持续交付**：GitHub Actions 自动测试，并构建 `linux/amd64` / `linux/arm64` 镜像发布到 GHCR；推送 `v*` 标签自动发布 GitHub Release
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
@@ -96,7 +97,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.1.0`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.0`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -192,9 +193,48 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 - 安全提示：更新包目前只做内容标识与版本号校验，不做签名校验，请让面板使用 HTTPS，避免下载链路被篡改；Agent 需要能写自己的脚本路径（安装脚本装到 `/opt/nodelens-agent` 并赋予了权限）。
 - `--once` 调试模式下也会下载替换，但不会重新 `exec`（新版本在下次调用时生效）。
 
+## 数据可信度诊断（v1.2.0）
+
+在线状态条回答「节点什么时候在线」，延迟质量回答「线路好不好」，数据可信度诊断回答「这些统计数字本身靠不靠谱」。前后台共用一套后端判定逻辑，但披露程度不同：
+
+| 位置 | 访客 / 前端 | 管理员 / 后台 |
+| --- | --- | --- |
+| 入口 | 仪表盘顶部状态条、节点卡片底部与详情页顶部徽标、前台诊断页 `/#/trust`（页脚有入口） | 后台「数据可信度」区域（`/admin.html#trust`） |
+| 总体结论 | 可信 / 部分数据有缺口 / 发现数据异常 + 问题计数 + 全局观测缺口时段 | 同左 + Agent 版本落后 / 未知 / 待更新数量 + 统计口径说明 |
+| 每节点 | 结论与摘要、近 24h 观测覆盖率与节点自身缺口、近 30 天原始样本覆盖、近 24h 流量统计状态与入站/出站量 | 同左 + Agent 版本与更新状态、上报间隔 P50/P95/最大、长间隔次数、设备重启次数、流量防呆事件次数（24h/7d）、待补记余量、已入账水位线、近 7 天事件台账 |
+
+### 判定口径
+
+- **缺口阈值**：相邻两次上报间隔超过 `max(180 秒, 面板设置的上报间隔 × 3)` 记为一个缺口；可通过后台「系统设置 → 上报间隔」调整参考值。
+- **近 24 小时观测覆盖率**：只对可观测时段计算。先找所有节点都没有数据的「全局观测缺口」，再从每个节点自己的缺口里扣除与全局缺口重合的部分，剩下的才是「节点自身缺口」。节点覆盖率 = `(可观测时长 − 节点自身缺口时长) / 可观测时长`；节点单独掉线会拉低自己的覆盖率，而面板停机、升级等整体无数据只记在全局缺口里，不会把每个节点都误判成离线。新建节点从创建时间起算。
+- **近 30 天原始样本覆盖**：从节点创建时间、原始数据保留起点、30 天前三者取较晚者作为应有覆盖起点，统计有样本的自然小时桶占比。若后台把原始数据保留设为少于 30 天（例如 7 天），按保留窗口计算并标注「原始样本仅保留 N 天」，不把正常清理当成缺失；更早的流量仍保存在 `metrics_daily` 日聚合中。非保留策略原因导致覆盖率低于 99.5% 时给出提示，例如节点中途才开始上报、长时间离线导致整段数据缺失。
+- **流量统计**：近 24h 入站/出站量来自该节点 `metrics` 的 `rx_bytes` / `tx_bytes` 增量之和。防呆事件按类型分级：
+  - `shared`（疑似同一 token 被多台机器共用，累计值在原值 20%–100% 之间来回变化）→ **red / 数据异常**，该次异常增量已被忽略，提示流量统计可能不完整；
+  - `reset`（累计值跌到原值 20% 以下，通常是重启/计数器归零）或 `pending > 0`（有突发流量正在分批补记）→ **yellow / 有提示**，当前数字可能暂时偏低或重置瞬间有少量流量未计入；
+  - `defer` 已全部追平（`pending = 0`）→ 仍为 **green / 正常**，只在说明里记录曾经触发分批补记且已记完整。
+- **总体等级**：任一启用节点为 bad → 发现数据异常；否则有任何节点为 warn、存在全局观测缺口或无启用节点 → 部分数据有缺口；否则全部可信。节点等级只来自该节点自身的缺口、历史覆盖与流量事件；全局缺口只影响总体，不归咎于单个节点。
+
+### 流量水位线与事件台账
+
+- `nodes` 表新增 `last_rx_total / last_tx_total / last_rx_wm / last_tx_wm / last_ingest_ts`。每次上报除更新内存水位线外也写入数据库；容器重建/服务重启后的第一次上报会从数据库恢复上次累计值、差分水位线与时间戳，因此停机/重启期间的流量与尚未补记完的余量都不会丢失。旧库启动时自动 `ALTER TABLE` 迁移，历史数据保留。
+- 新增 `traffic_events(id, node_id, ts, kind, direction, bytes)`：`kind` 为 `defer | reset | shared`，`direction` 为 `rx | tx`；`bytes` 对 `defer` 是原本应记的增量，对 `reset/shared` 是当时的累计读数。事件随 `retentionDays` 一起清理；删除节点时级联删除。事件台账从 v1.2.0 开始记录，更早的历史只能按样本覆盖与连续性判断。
+- 公开接口 `GET /api/trust`（访客可读，与 `/api/nodes` 共用 `readOnly` 守卫；后台关闭公开访问后返回 401）只返回公开字段；管理员接口 `GET /api/admin/trust`（需要管理员登录）返回完整明细。响应短时缓存 15 秒，上报写入或后台修改节点/系统设置后立即失效。
+
+### 前台
+
+- 仪表盘：KPI 上方显示可信度状态条（可点击进入诊断页）；每张节点卡片底部显示小徽标（`可信 / 基本可信 / 数据异常`，悬停看摘要）；节点详情页顶部 chips 中有「数据可信度：…」。
+- 诊断页 `/#/trust`：顶部总体状态与计数、全局观测缺口列表（带时间段与时长）、图例、每个节点一张卡（三项核心指标、流量说明、问题列表、可展开的节点自身缺口列表）、页尾口径说明。登录管理员会看到一个「后台明细 →」快捷入口。
+- 访问控制：与仪表盘一致；未登录访客在公开访问开启时可见；关闭公开访问后需要登录。
+- 毛玻璃/壁纸：状态条、诊断卡片、图例与脚注都做了半透明磨砂适配，并加深了壁纸上的文字颜色。
+
+### 后台
+
+- 后台「数据可信度」：总体结论、Agent 状态提示、全局缺口明细；每个节点显示 6 项明细（24h 覆盖率、30 天样本覆盖、Agent 版本、上报节奏、防呆事件次数、待补记余量），以及流量说明、节点问题和「缺口与事件台账」折叠明细（可看到每条事件的本地时间、类型、方向与数值）。
+- 「刷新诊断」按钮重新拉取；启动后台时自动加载一次。顶部节点表仍按原有逻辑刷新。
+
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.1.1`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.0`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -227,7 +267,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | --- | --- |
 | Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
 | push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
-| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.1.0`、`1.1`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.0`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
 | 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
 
 镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：
@@ -273,7 +313,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 
 `netRxKbps` / `netTxKbps` 是瞬时速率（KB/s，每秒字节数），`rxBytes` / `txBytes` 是网卡累计字节数（服务端做差分后求和，用于区间与月度流量统计）。
 
-`agent` 字段标记上报协议版本：`2` 表示网速用 KB/s（当前 agent）。不带这个字段的旧 agent 上报的是 **kbit/s**，服务端会自动按旧协议换算，历史数据仍然一致，升级服务器不需要动旧 agent——但想要实时网速、在线状态条所需的版本信息与一键更新，还是要把 agent 也更新一遍。`agentVersion` 是 Agent 自报的版本号（旧版可省略）；`POST /api/ingest` 在后台点了更新且节点仍落后时返回 `{"ok":true,...,"update":"1.1.0"}`。
+`agent` 字段标记上报协议版本：`2` 表示网速用 KB/s（当前 agent）。不带这个字段的旧 agent 上报的是 **kbit/s**，服务端会自动按旧协议换算，历史数据仍然一致，升级服务器不需要动旧 agent——但想要实时网速、在线状态条所需的版本信息与一键更新，还是要把 agent 也更新一遍。`agentVersion` 是 Agent 自报的版本号（旧版可省略）；`POST /api/ingest` 在后台点了更新且节点仍落后时返回 `{"ok":true,...,"update":"1.0.0"}`（数值是目标 **Agent** 版本，与面板版本无关）。
 
 `timezone` 可选，用于在节点名看不出地区时自动识别国旗（`/etc/timezone` 的内容，如 `Europe/Berlin`）。
 
@@ -289,6 +329,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | GET | `/api/config` | 公开配置：`publicAccess`、`wallpaperUrl`、`glass`、`glassOpacity`（访客可读） |
 | POST | `/api/ingest` | agent 上报（Bearer node token，无需登录） |
 | GET | `/api/nodes` | 节点列表与最新指标，含 `uptime` 24h 状态条与 `agentVersion / agentOutdated / updatePending` |
+| GET | `/api/trust` | 数据可信度（公开只读）：总体结论、全局缺口、每节点覆盖与流量状态（不含运维明细） |
 | GET | `/api/node/:id` | 单节点详情（同上） |
 | GET | `/api/node/:id/series?range=` | 时间序列（`1h` `1d` `1M` `1Y`） |
 | GET | `/api/node/:id/latency?range=` | 各线路延迟 |
@@ -301,6 +342,7 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | GET | `/api/admin/countries` | 国家代码与中文名（后台下拉框用） |
 | PATCH/DELETE | `/api/admin/nodes/:id` | 改名 / 停用 / 指定国家（`{country:"hk"}`，空串恢复自动）/ 下发 Agent 更新（`{updateAgent:true}`）/ 删除（含 token 重置、禁用） |
 | GET | `/api/admin/update-check` | 检查 GitHub 最新 Release 并与当前面板版本比较（管理员） |
+| GET | `/api/admin/trust` | 数据可信度完整明细：节奏、Agent 状态、流量防呆次数、余量与事件台账（管理员） |
 | GET/POST/DELETE | `/api/admin/users` | 账号管理 |
 | POST | `/api/admin/password` | 修改自己的密码 |
 | GET/PATCH | `/api/admin/settings` | 数据保留天数、上报间隔 |
@@ -315,7 +357,7 @@ nodelens/
 ├── tests/server.test.js              # 零依赖集成测试（mock GitHub API + 临时 SQLite）
 ├── CHANGELOG.md / .env.example
 ├── server/
-│   ├── src/{server.js,db.js,auth.js,country.js,version.js}
+│   ├── src/{server.js,db.js,trust.js,auth.js,country.js,version.js}
 │   └── public/{index.html,login.html,admin.html,changelog.html,style.css,app.js,admin.js,flags/,vendor/echarts.min.js,wallpaper-demo.jpg}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}
@@ -376,6 +418,7 @@ ps -eo pid,cmd | grep '[n]odelens-agent'
 - [x] 延迟质量统计（平均 / P95 / P99 / 抖动 / 丢包率）与近 24 小时在线状态条
 - [x] Agent 版本上报与后台一键更新、面板更新检查、更新日志
 - [x] GitHub Actions 测试 + 多架构 GHCR 镜像 + 标签 Release 自动化
+- [x] 数据可信度诊断（前台公开结论 + 后台完整明细），流量水位线落库、防呆事件台账
 - [ ] WebSocket / SSE 实时推送，替代轮询
 - [ ] 通知：离线、CPU/内存/硬盘阈值（Telegram / 邮件 / Webhook）
 - [ ] 节点分组

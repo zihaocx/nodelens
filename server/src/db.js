@@ -50,7 +50,13 @@ CREATE TABLE IF NOT EXISTS nodes (
   last_seen INTEGER NOT NULL DEFAULT 0,
   agent_version TEXT NOT NULL DEFAULT '',
   update_requested INTEGER NOT NULL DEFAULT 0,
-  update_requested_at INTEGER NOT NULL DEFAULT 0
+  update_requested_at INTEGER NOT NULL DEFAULT 0,
+  /* 流量差分水位线落库：服务重启后继续按上次累计值计费，待补记余量不丢 */
+  last_rx_total INTEGER NOT NULL DEFAULT 0,
+  last_tx_total INTEGER NOT NULL DEFAULT 0,
+  last_rx_wm INTEGER NOT NULL DEFAULT 0,
+  last_tx_wm INTEGER NOT NULL DEFAULT 0,
+  last_ingest_ts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS metrics (
@@ -71,6 +77,18 @@ CREATE TABLE IF NOT EXISTS metrics (
   PRIMARY KEY (node_id, ts)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
+
+/* 流量防呆事件台账：分批补记(defer) / 计数器归零(reset) / 疑似共用 token(shared) */
+CREATE TABLE IF NOT EXISTS traffic_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  direction TEXT NOT NULL DEFAULT '',
+  bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_traffic_events_node_ts ON traffic_events(node_id, ts);
+CREATE INDEX IF NOT EXISTS idx_traffic_events_ts ON traffic_events(ts);
 
 CREATE TABLE IF NOT EXISTS latency (
   node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -146,6 +164,11 @@ CREATE TABLE IF NOT EXISTS settings (
   if (cols.length && !cols.includes('agent_version')) db.exec("ALTER TABLE nodes ADD COLUMN agent_version TEXT NOT NULL DEFAULT ''");
   if (cols.length && !cols.includes('update_requested')) db.exec('ALTER TABLE nodes ADD COLUMN update_requested INTEGER NOT NULL DEFAULT 0');
   if (cols.length && !cols.includes('update_requested_at')) db.exec('ALTER TABLE nodes ADD COLUMN update_requested_at INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('last_rx_total')) db.exec('ALTER TABLE nodes ADD COLUMN last_rx_total INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('last_tx_total')) db.exec('ALTER TABLE nodes ADD COLUMN last_tx_total INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('last_rx_wm')) db.exec('ALTER TABLE nodes ADD COLUMN last_rx_wm INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('last_tx_wm')) db.exec('ALTER TABLE nodes ADD COLUMN last_tx_wm INTEGER NOT NULL DEFAULT 0');
+  if (cols.length && !cols.includes('last_ingest_ts')) db.exec('ALTER TABLE nodes ADD COLUMN last_ingest_ts INTEGER NOT NULL DEFAULT 0');
 }
 function getSetting(k, def) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
@@ -192,6 +215,8 @@ const nodeQ = {
   touch: db.prepare(`UPDATE nodes SET last_seen = ?, agent_version = CASE WHEN ? <> '' THEN ? ELSE agent_version END WHERE id = ?`),
   requestUpdate: db.prepare('UPDATE nodes SET update_requested = 1, update_requested_at = ? WHERE id = ?'),
   clearUpdate: db.prepare('UPDATE nodes SET update_requested = 0 WHERE id = ?'),
+  setTrafficState: db.prepare(`UPDATE nodes SET last_rx_total = ?, last_tx_total = ?,
+      last_rx_wm = ?, last_tx_wm = ?, last_ingest_ts = ? WHERE id = ?`),
   /* 上报里缺字段（空串 / 0）时保留旧值，避免一次不带 meta 的上报把节点信息清空 */
   meta: db.prepare(`UPDATE nodes SET
       os=COALESCE(NULLIF(?, ''), os),
@@ -205,6 +230,15 @@ const nodeQ = {
       ip6=COALESCE(NULLIF(?, ''), ip6),
       timezone=COALESCE(NULLIF(?, ''), timezone),
       name=CASE WHEN name='' OR name='新节点' THEN ? ELSE name END WHERE id=?`),
+};
+
+/* ---------------- 流量防呆事件 ---------------- */
+const trafficEventQ = {
+  ins: db.prepare('INSERT INTO traffic_events(node_id, ts, kind, direction, bytes) VALUES(?,?,?,?,?)'),
+  since: db.prepare('SELECT ts, kind, direction, bytes FROM traffic_events WHERE node_id = ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT ?'),
+  counts: db.prepare(`SELECT kind, direction, COUNT(*) AS c, COALESCE(SUM(bytes), 0) AS bytes, MAX(ts) AS last_ts
+    FROM traffic_events WHERE node_id = ? AND ts >= ? GROUP BY kind, direction`),
+  prune: db.prepare('DELETE FROM traffic_events WHERE ts < ?'),
 };
 
 /* ---------------- metrics ---------------- */
@@ -348,12 +382,13 @@ function prune(retentionDays) {
   metricQ.prune.run(cut);
   metricQ.latPrune.run(cut);
   probeLatQ.prune.run(cut);
+  trafficEventQ.prune.run(cut);
   sessQ.prune.run(Math.floor(Date.now() / 1000));
 }
 
 module.exports = {
   db, DATA_DIR,
   getSetting, setSetting,
-  userQ, sessQ, nodeQ, metricQ, probeQ, probeLatQ,
+  userQ, sessQ, nodeQ, metricQ, probeQ, probeLatQ, trafficEventQ,
   rollup, prune,
 };

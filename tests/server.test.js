@@ -15,7 +15,7 @@ const PASSWORD = 'node-lens-test-pass';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-describe('NodeLens v1.1 integration', () => {
+describe('NodeLens v1.2 integration', () => {
   let proc, base, tmpDir, cookie, dbPath;
   let mock, mockSeen = null;
   let nodeId, nodeToken, probeId;
@@ -64,9 +64,9 @@ describe('NodeLens v1.1 integration', () => {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        tag_name: 'v1.2.0',
-        html_url: 'https://github.com/zihaocx/nodelens/releases/tag/v1.2.0',
-        name: 'NodeLens v1.2.0',
+        tag_name: 'v1.3.0',
+        html_url: 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0',
+        name: 'NodeLens v1.3.0',
         published_at: '2026-12-31T00:00:00Z',
         body: 'Mock release notes',
       }));
@@ -118,7 +118,7 @@ describe('NodeLens v1.1 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.1.1');
+    assert.equal(health.data.version, '1.2.0');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,15 +158,15 @@ describe('NodeLens v1.1 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.1.1');
-    assert.equal(r.data.latest, '1.2.0');
+    assert.equal(r.data.current, '1.2.0');
+    assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
-    assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.2.0');
+    assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
     assert.equal(r.data.notes, 'Mock release notes');
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.1\.1$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.0$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -321,5 +321,359 @@ describe('NodeLens v1.1 integration', () => {
     /* 仪表盘卡片：近 30 分钟无样本时回退到近 6 小时，101 个样本里 5 个失败 → 5.0%；均值只算 96 个成功样本 = 57.9ms */
     assert.equal(lat.loss, 5.0);
     assert.equal(lat.avg, 57.9);
+  });
+
+  it('数据可信度：公开版只给结论，管理员版含节奏、流量台账与 Agent 明细', async () => {
+    const created = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-基础' } });
+    const id = created.data.id;
+    const body = payload('1.0.0');
+    body.metrics.rxBytes = 1000;
+    body.metrics.txBytes = 500;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body })).status, 200);
+
+    const pub = await api('/api/trust');
+    assert.equal(pub.status, 200);
+    assert.equal(pub.data.version, '1.2.0');
+    assert.equal(pub.data.window.hours, 24);
+    assert.equal(pub.data.window.gapLimitSec, 180);
+    const pn = pub.data.nodes.find((x) => x.id === id);
+    assert.ok(pn);
+    assert.equal(pn.level, 'ok');
+    assert.equal(pn.label, '可信');
+    assert.deepEqual(pn.issues, []);
+    assert.equal(pn.coverage24h.pct, 100);
+    assert.equal(pn.coverage24h.gaps.length, 0);
+    assert.equal(pn.coverage30d.pct, 100);
+    assert.equal(pn.traffic.level, 'ok');
+    assert.equal(pn.traffic.status, '正常');
+    // 公开版不暴露运维明细
+    assert.equal(pn.agent, undefined);
+    assert.equal(pn.cadence, undefined);
+    assert.equal(pn.reboots24h, undefined);
+    assert.equal(pn.traffic.guard24h, undefined);
+    assert.equal(pn.traffic.pendingBytes, undefined);
+    assert.equal(pn.traffic.events, undefined);
+    assert.equal(pn.traffic.lastTotals, undefined);
+    assert.ok(pub.data.overall.issues.every((i) => !i.code.startsWith('agent')));
+
+    assert.equal((await api('/api/admin/trust')).status, 401);
+    const adm = await api('/api/admin/trust', { cookie });
+    assert.equal(adm.status, 200);
+    assert.equal(adm.data.version, '1.2.0');
+    assert.equal(adm.data.agentLatest, '1.0.0');
+    assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
+    assert.ok(adm.data.overall.advisories);
+    const an = adm.data.nodes.find((x) => x.id === id);
+    assert.ok(an);
+    assert.equal(an.agent.version, '1.0.0');
+    assert.equal(an.agent.level, 'ok');
+    assert.equal(an.agent.outdated, false);
+    assert.equal(an.cadence.samples, 1);
+    assert.equal(an.cadence.p50Sec, null);
+    assert.equal(an.cadence.gapLimitSec, 180);
+    assert.equal(an.reboots24h, 0);
+    assert.deepEqual(an.traffic.guard24h, { defer: 0, reset: 0, shared: 0 });
+    assert.equal(an.traffic.pendingBytes.total, 0);
+    assert.deepEqual(an.traffic.lastTotals, { rx: 1000, tx: 500 });
+    assert.deepEqual(an.traffic.watermarks, { rx: 1000, tx: 500 });
+    assert.ok(an.traffic.lastIngestTs > 0);
+    assert.deepEqual(an.traffic.events, []);
+  });
+
+  it('数据可信度：节点自身缺口与全局观测缺口分开统计，后者不计入节点覆盖率', async () => {
+    const gapNode = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-缺口节点' } });
+    const obs = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-观测基线' } });
+    const id = gapNode.data.id, obsId = obs.data.id;
+    const now = Math.floor(Date.now() / 1000);
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 5000');
+    const ins = db.prepare('INSERT OR IGNORE INTO metrics(node_id, ts) VALUES(?,?)');
+    const backdate = db.prepare('UPDATE nodes SET created_at = ? WHERE id = ?');
+    backdate.run(now - 25 * 3600, id);
+    backdate.run(now - 25 * 3600, obsId);
+    const gapS = now - 7200, gapE = now - 6600;
+    db.exec('BEGIN');
+    for (let t = now - 86400; t <= now; t += 60) {
+      ins.run(obsId, t);
+      if (!(t > gapS && t < gapE)) ins.run(id, t);
+    }
+    db.exec('COMMIT');
+    db.close();
+
+    /* 直接写入后各上报一次：更新 last_seen 并让可信度缓存失效 */
+    assert.equal((await api('/api/ingest', { method: 'POST', token: gapNode.data.token, body: payload('1.0.0') })).status, 200);
+    assert.equal((await api('/api/ingest', { method: 'POST', token: obs.data.token, body: payload('1.0.0') })).status, 200);
+
+    let pub = await api('/api/trust');
+    let n = pub.data.nodes.find((x) => x.id === id);
+    assert.equal(pub.data.overall.globalGapCount, 0);
+    assert.equal(n.coverage24h.nodeGapCount, 1);
+    assert.equal(n.coverage24h.missingSec, 600);
+    assert.equal(n.coverage24h.observedSec, 86400);
+    assert.equal(n.coverage24h.pct, 99.3);
+    assert.deepEqual(n.coverage24h.gaps, [{ from: gapS, to: gapE, durationSec: 600 }]);
+    assert.equal(n.level, 'warn');
+    assert.equal(n.label, '基本可信');
+    assert.ok(n.issues.some((i) => i.code === 'node_gap' && i.level === 'warn'));
+    assert.equal(pub.data.nodes.find((x) => x.id === obsId).coverage24h.pct, 100);
+
+    /* 制造一段 1 小时内所有节点都无样本的全局缺口：节点自身缺口不变、总覆盖率不变 */
+    const gS = now - 21600, gE = now - 18000;
+    const db2 = new DatabaseSync(dbPath);
+    db2.exec('PRAGMA busy_timeout = 5000');
+    db2.prepare('DELETE FROM metrics WHERE node_id IN (?, ?) AND ts > ? AND ts < ?').run(id, obsId, gS, gE);
+    db2.close();
+    assert.equal((await api('/api/ingest', { method: 'POST', token: gapNode.data.token, body: payload('1.0.0') })).status, 200);
+
+    pub = await api('/api/trust');
+    n = pub.data.nodes.find((x) => x.id === id);
+    assert.equal(pub.data.overall.globalGapCount, 1);
+    assert.equal(pub.data.overall.globalGapSec, 3600);
+    assert.deepEqual(pub.data.overall.globalGaps, [{ from: gS, to: gE, durationSec: 3600 }]);
+    assert.ok(pub.data.overall.issues.some((i) => i.code === 'global_gap'));
+    assert.equal(n.coverage24h.nodeGapCount, 1);
+    assert.equal(n.coverage24h.missingSec, 600);
+    assert.deepEqual(n.coverage24h.gaps, [{ from: gapS, to: gapE, durationSec: 600 }]);
+    assert.equal(n.coverage24h.observedSec, 82800); // 24h 减去 1h 全局无观测
+    assert.equal(n.coverage24h.pct, 99.3);
+    assert.ok(!n.issues.some((i) => i.code === 'global_gap'), '全局问题归 overall，不标在节点上');
+  });
+
+  it('数据可信度：流量分批补记余量落库且可追平，共用 token / 计数器归零记入台账', async () => {
+    /* 大流量分批补记：首次上报 1KB 建立基线，随后突然到 3GiB，单轮上限 512MiB */
+    const flow = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-分批补记' } });
+    const flowId = flow.data.id;
+    const base = payload('1.0.0');
+    base.metrics.rxBytes = 1000;
+    base.metrics.txBytes = 1000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: flow.data.token, body: base })).status, 200);
+
+    const THREE_GB = 3 * 1024 ** 3;
+    const burst = payload('1.0.0');
+    burst.metrics.rxBytes = THREE_GB;
+    burst.metrics.txBytes = 1000;
+    burst.metrics.netRxKbps = 100000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: flow.data.token, body: burst })).status, 200);
+
+    let pub = await api('/api/trust');
+    let pn = pub.data.nodes.find((x) => x.id === flowId);
+    assert.equal(pn.level, 'warn');
+    assert.equal(pn.traffic.level, 'warn');
+    assert.equal(pn.traffic.status, '补记中');
+    assert.match(pn.traffic.note, /分批补记/);
+    assert.equal(pn.traffic.pendingBytes, undefined); // 公开版不显示具体台账
+    assert.ok(pn.issues.some((i) => i.code === 'traffic_pending' && i.level === 'warn'));
+
+    const adm = await api('/api/admin/trust', { cookie });
+    const an = adm.data.nodes.find((x) => x.id === flowId);
+    const CAP = 512 * 1024 * 1024;
+    assert.equal(an.agent.version, '1.0.0');
+    assert.equal(an.traffic.guard24h.defer, 1);
+    assert.equal(an.traffic.guard7d.defer, 1);
+    assert.equal(an.traffic.pendingBytes.rx, THREE_GB - (1000 + CAP));
+    assert.equal(an.traffic.pendingBytes.tx, 0);
+    assert.equal(an.traffic.lastTotals.rx, THREE_GB);
+    assert.equal(an.traffic.watermarks.rx, 1000 + CAP);
+    assert.equal(an.traffic.events.length, 1);
+    assert.equal(an.traffic.events[0].kind, 'defer');
+    assert.equal(an.traffic.events[0].direction, 'rx');
+    assert.equal(an.traffic.events[0].bytes, THREE_GB - 1000);
+    assert.ok(an.traffic.events[0].ts > 0);
+    // 已落库，重启后可从 nodes 行恢复水位线
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 5000');
+    const row = db.prepare('SELECT last_rx_total, last_rx_wm, last_ingest_ts FROM nodes WHERE id = ?').get(flowId);
+    db.close();
+    assert.equal(row.last_rx_total, THREE_GB);
+    assert.equal(row.last_rx_wm, 1000 + CAP);
+    assert.ok(row.last_ingest_ts > 0);
+
+    /* 继续上报同样的累计值，余量每轮补记 512MiB，最终追平 */
+    for (let i = 0; i < 8; i++) {
+      if ((await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === flowId).traffic.pendingBytes.total === 0) break;
+      assert.equal((await api('/api/ingest', { method: 'POST', token: flow.data.token, body: burst })).status, 200);
+    }
+    const after = await api('/api/admin/trust', { cookie });
+    const an2 = after.data.nodes.find((x) => x.id === flowId);
+    assert.equal(an2.traffic.pendingBytes.total, 0);
+    assert.equal(an2.traffic.watermarks.rx, THREE_GB);
+    assert.ok(an2.traffic.guard24h.defer >= 2);
+    pub = await api('/api/trust');
+    pn = pub.data.nodes.find((x) => x.id === flowId);
+    assert.equal(pn.traffic.level, 'ok');
+    assert.equal(pn.traffic.status, '正常');
+    assert.match(pn.traffic.note, /已全部追平/);
+    assert.equal(pn.level, 'ok');
+    assert.ok(!pn.issues.some((i) => i.code === 'traffic_pending'));
+
+    /* 同一 token 被多台机器交替使用：累计值在原值 20%~100% 之间回退 → shared */
+    const fault = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-共用风险' } });
+    const faultId = fault.data.id;
+    const first = payload('1.0.0');
+    first.metrics.rxBytes = 1_000_000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: first })).status, 200);
+    const bounced = payload('1.0.0');
+    bounced.metrics.rxBytes = 500_000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: bounced })).status, 200);
+    pub = await api('/api/trust');
+    pn = pub.data.nodes.find((x) => x.id === faultId);
+    assert.equal(pn.level, 'bad');
+    assert.equal(pn.label, '数据异常');
+    assert.equal(pn.traffic.level, 'bad');
+    assert.equal(pn.traffic.status, '发现异常');
+    assert.match(pn.traffic.note, /共用同一 token/);
+    assert.ok(pn.issues.some((i) => i.code === 'traffic_shared' && i.level === 'bad'));
+    assert.equal(pub.data.overall.level, 'bad');
+    let fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
+    assert.equal(fa.traffic.guard24h.shared, 1);
+    assert.equal(fa.traffic.guard24h.reset, 0);
+    assert.equal(fa.traffic.events[0].kind, 'shared');
+    assert.equal(fa.traffic.events[0].bytes, 500_000);
+    assert.equal(fa.traffic.events[0].direction, 'rx');
+
+    /* 计数进一步跌到 20% 以下 → reset（计数器归零/重启） */
+    const reset = payload('1.0.0');
+    reset.metrics.rxBytes = 90_000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: reset })).status, 200);
+    fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
+    assert.equal(fa.traffic.guard24h.shared, 1);
+    assert.equal(fa.traffic.guard24h.reset, 1);
+    assert.ok(fa.traffic.events.some((e) => e.kind === 'reset'));
+    assert.equal(fa.traffic.watermarks.rx, 90_000);
+  });
+
+  it('数据可信度：近 30 天原始样本覆盖不足会单独提示', async () => {
+    const created = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-历史不足' } });
+    const id = created.data.id;
+    const now = Math.floor(Date.now() / 1000);
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('UPDATE nodes SET created_at = ? WHERE id = ?').run(now - 2 * 86400, id);
+    const ins = db.prepare('INSERT OR IGNORE INTO metrics(node_id, ts) VALUES(?,?)');
+    db.exec('BEGIN');
+    for (let t = now - 86400; t <= now; t += 60) ins.run(id, t);
+    db.exec('COMMIT');
+    db.close();
+    assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body: payload('1.0.0') })).status, 200);
+
+    const pub = await api('/api/trust');
+    const n = pub.data.nodes.find((x) => x.id === id);
+    assert.ok(n.coverage30d.expectedDays >= 1.9 && n.coverage30d.expectedDays <= 2.1, `expectedDays=${n.coverage30d.expectedDays}`);
+    assert.ok(n.coverage30d.expectedHours >= 46 && n.coverage30d.expectedHours <= 50, `expectedHours=${n.coverage30d.expectedHours}`);
+    assert.equal(n.coverage30d.presentHours, 25); // 最近 24h 采样横跨 25 个自然小时桶
+    assert.ok(n.coverage30d.pct >= 50 && n.coverage30d.pct <= 55, `pct=${n.coverage30d.pct}`);
+    assert.equal(n.coverage30d.retentionLimited, false);
+    const h = n.issues.find((i) => i.code === 'history_coverage');
+    assert.ok(h);
+    assert.equal(h.level, 'warn');
+    assert.match(h.text, /近 30 天原始样本覆盖/);
+    assert.equal(n.level, 'warn');
+  });
+
+  it('数据可信度：关闭公开访问后接口需要登录', async () => {
+    try {
+      const off = await api('/api/admin/settings', { method: 'PATCH', cookie, body: { publicAccess: false } });
+      assert.equal(off.status, 200);
+      assert.equal((await api('/api/trust')).status, 401);
+      assert.equal((await api('/api/trust', { cookie })).status, 200);
+      assert.equal((await api('/api/admin/trust', { cookie })).status, 200);
+    } finally {
+      const on = await api('/api/admin/settings', { method: 'PATCH', cookie, body: { publicAccess: true } });
+      assert.equal(on.status, 200);
+    }
+    assert.equal((await api('/api/trust')).status, 200);
+  });
+});
+
+describe('NodeLens v1.2 流量水位线持久化', () => {
+  let proc, base, tmpDir, cookie, nodeId, nodeToken;
+  const port = 30000 + Math.floor(Math.random() * 15000);
+
+  async function api(pathname, opts = {}) {
+    const headers = { ...(opts.headers || {}) };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    if (opts.cookie) headers.Cookie = opts.cookie;
+    const r = await fetch(base + pathname, {
+      method: opts.method || 'GET', headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await r.text();
+    let data; try { data = JSON.parse(text); } catch { data = text; }
+    return { status: r.status, data, headers: r.headers };
+  }
+  async function startServer() {
+    let logs = '';
+    proc = spawn(process.execPath, [path.join(ROOT, 'server', 'src', 'server.js')], {
+      cwd: ROOT,
+      env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tmpDir, ADMIN_USER: 'admin', ADMIN_PASS: PASSWORD, NODE_NO_WARNINGS: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    proc.stdout.on('data', (d) => { logs += d; });
+    proc.stderr.on('data', (d) => { logs += d; });
+    for (let i = 0; i < 100; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) return; } catch { /* 等待启动 */ }
+      await sleep(100);
+    }
+    throw new Error('server did not start:\n' + logs);
+  }
+  async function stopServer() {
+    if (proc && proc.exitCode === null) {
+      proc.kill();
+      await Promise.race([once(proc, 'exit'), sleep(3000)]);
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }
+  }
+  function ingestBody(rx) {
+    return {
+      agent: 2, agentVersion: '1.0.0',
+      meta: { name: '重启测试', os: 'Linux', kernel: '6.8', virt: 'kvm', cpuModel: 'x', cores: 1, memTotalMb: 1024, diskTotalGb: 20, ip4: '192.0.2.20', timezone: 'Asia/Shanghai' },
+      metrics: { cpu: 1, load1: 0.1, load5: 0.1, load15: 0.1, memUsedMb: 100, swapUsedMb: 0, diskUsedGb: 1, netRxKbps: 100000, netTxKbps: 1, rxBytes: rx, txBytes: 0, uptimeS: 100 },
+      probes: [],
+    };
+  }
+
+  after(async () => {
+    await stopServer();
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('容器重启后恢复上次累计值与水位线，待补记余量继续分批入账', async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodelens-restart-'));
+    base = `http://127.0.0.1:${port}`;
+    await startServer();
+    const login = await api('/api/login', { method: 'POST', body: { username: 'admin', password: PASSWORD } });
+    cookie = login.headers.getSetCookie()[0].split(';')[0];
+    const created = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '重启测试' } });
+    nodeId = created.data.id; nodeToken = created.data.token;
+
+    const CAP = 512 * 1024 * 1024;
+    const THREE_GB = 3 * 1024 ** 3;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: nodeToken, body: ingestBody(1000) })).status, 200);
+    assert.equal((await api('/api/ingest', { method: 'POST', token: nodeToken, body: ingestBody(THREE_GB) })).status, 200);
+    let adm = await api('/api/admin/trust', { cookie });
+    let before = adm.data.nodes.find((n) => n.id === nodeId);
+    assert.equal(before.traffic.pendingBytes.rx, THREE_GB - (1000 + CAP));
+    assert.equal(before.traffic.watermarks.rx, 1000 + CAP);
+    assert.equal(before.traffic.guard24h.defer, 1);
+
+    await stopServer();
+    await sleep(1100); // 让重启后的上报落在新的秒
+    await startServer();
+    assert.equal((await api('/api/ingest', { method: 'POST', token: nodeToken, body: ingestBody(THREE_GB) })).status, 200);
+
+    adm = await api('/api/admin/trust', { cookie });
+    const after = adm.data.nodes.find((n) => n.id === nodeId);
+    // 若重启丢了内存状态，这次会被当成首次上报（增量 0、待补记清零）；正确行为是接着上次水位再记一个上限
+    assert.equal(after.traffic.guard24h.defer, 2);
+    assert.equal(after.traffic.watermarks.rx, 1000 + 2 * CAP);
+    assert.ok(after.traffic.pendingBytes.rx > 0);
+    assert.ok(after.traffic.pendingBytes.rx < before.traffic.pendingBytes.rx);
+    assert.equal(after.traffic.pendingBytes.rx, THREE_GB - (1000 + 2 * CAP));
+    const db = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    const row = db.prepare('SELECT last_rx_total, last_rx_wm FROM nodes WHERE id = ?').get(nodeId);
+    db.close();
+    assert.equal(row.last_rx_total, THREE_GB);
+    assert.equal(row.last_rx_wm, 1000 + 2 * CAP);
   });
 });

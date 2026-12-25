@@ -444,6 +444,155 @@
     } catch (err) { toast($('#appMsg'), err.message, false); }
   });
 
+  /* ---------------- 数据可信度（管理员完整明细） ---------------- */
+  const T_LABEL = { ok: '可信', warn: '基本可信', bad: '数据异常' };
+  const T_KIND = { defer: '分批补记', reset: '计数器归零', shared: '疑似共用 token' };
+  const tSize = (bytes) => {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
+    if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB';
+    if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return Math.round(n) + ' B';
+  };
+  const tDur = (sec) => {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    if (sec < 60) return sec + ' 秒';
+    const m = Math.floor(sec / 60);
+    if (m < 60) return m + ' 分钟';
+    const h = Math.floor(m / 60), rm = m % 60;
+    if (h < 24) return rm ? `${h} 小时 ${rm} 分钟` : `${h} 小时`;
+    const d = Math.floor(h / 24), rh = h % 24;
+    return rh ? `${d} 天 ${rh} 小时` : `${d} 天`;
+  };
+  const tDate = (ts) => {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  const pad = (n) => String(n).padStart(2, '0');
+
+  function trustAdminNodeHTML(n) {
+    const c24 = n.coverage24h || {};
+    const c30 = n.coverage30d || {};
+    const cad = n.cadence || {};
+    const a = n.agent || {};
+    const t = n.traffic || {};
+    const g24 = t.guard24h || { defer: 0, reset: 0, shared: 0 };
+    const g7 = t.guard7d || { defer: 0, reset: 0, shared: 0 };
+    const pend = t.pendingBytes || { rx: 0, tx: 0, total: 0 };
+    const pct24 = c24.pct == null ? '—' : Number(c24.pct).toFixed(1) + '%';
+    const pct30 = c30.pct == null ? '—' : Number(c30.pct).toFixed(1) + '%';
+    const guardLevel = g24.shared > 0 ? 'bad' : (g24.reset > 0 || pend.total > 0 ? 'warn' : 'ok');
+    const guardLabel = g24.shared > 0 ? '发现异常' : (pend.total > 0 ? '补记中' : (g24.reset > 0 ? '有重置' : '正常'));
+    const events = Array.isArray(t.events) ? t.events : [];
+    const gaps = c24.gaps || [];
+    const agentCls = a.level === 'ok' ? 'ok' : 'warn';
+    const issues = (n.issues || []).slice();
+    return `<div class="atnode level-${esc(n.level)}">
+      <div class="at-head">
+        <div class="at-title">
+          <b>${esc(n.name)}</b>
+          ${n.enabled ? '' : '<span class="badge">已禁用</span>'}
+          ${n.online ? '<span class="badge on">在线</span>' : '<span class="badge off">离线</span>'}
+          <span class="tlevel ${esc(n.level)}">${esc(n.label || T_LABEL[n.level] || n.level)}</span>
+        </div>
+        <div class="at-sum">${esc(n.summary || '')}</div>
+      </div>
+      <div class="at-grid">
+        <div class="at-cell">
+          <span>近 24 小时观测覆盖率</span>
+          <strong class="${c24.nodeGapCount ? (c24.pct != null && c24.pct < 50 ? 'bad' : 'warn') : ''}">${pct24}</strong>
+          <small>节点自身缺口 ${c24.nodeGapCount || 0} 段 · 共 ${tDur(c24.missingSec)}；可观测 ${tDur(c24.observedSec)}（已扣除全局缺口）</small>
+        </div>
+        <div class="at-cell">
+          <span>近 30 天原始样本覆盖</span>
+          <strong class="${c30.pct != null && c30.pct < 99.5 && !c30.retentionLimited ? 'warn' : ''}">${pct30}</strong>
+          <small>原始样本 ${c30.presentHours || 0} 小时 / 应有 ${c30.expectedHours || 0} 小时（约 ${((Number(c30.presentHours) || 0) / 24).toFixed(1)} / ${Number(c30.expectedDays || 0).toFixed(1)} 天）；数据保留 ${c30.retentionDays || 0} 天${c30.retentionLimited ? '（少于 30 天，历史流量仍按日聚合保存）' : ''}</small>
+        </div>
+        <div class="at-cell">
+          <span>Agent 版本</span>
+          <strong class="${agentCls}">${a.version ? 'v' + esc(a.version) : '旧版'}</strong>
+          <small>${esc(a.label || '—')} · 最新 v${esc(a.latest || '—')}${a.updatePending ? ` · 已下发更新请求 ${tDate(a.updateRequestedAt)}` : ''}${a.outdated || a.unknown ? ' · 需重新执行安装命令或等待一键更新' : ''}</small>
+        </div>
+        <div class="at-cell">
+          <span>上报节奏（近 24 小时）</span>
+          <strong>${cad.p50Sec == null ? '—' : esc(cad.p50Sec) + ' s'}</strong>
+          <small>P50 / P95 ${cad.p95Sec == null ? '—' : esc(cad.p95Sec) + ' s'} / 最大 ${cad.maxSec == null ? '—' : esc(cad.maxSec) + ' s'} · ${cad.samples || 0} 个样本；长间隔（&gt;${cad.gapLimitSec || 0}s）${cad.longIntervals || 0} 次 · 面板设置 ${cad.settingSec || 0}s</small>
+        </div>
+        <div class="at-cell">
+          <span>流量防呆事件（24h / 7d）</span>
+          <strong class="${guardLevel}">${guardLabel}</strong>
+          <small>24h：补记 ${g24.defer} / 重置 ${g24.reset} / 共用 ${g24.shared}　7d：${g7.defer} / ${g7.reset} / ${g7.shared}</small>
+        </div>
+        <div class="at-cell">
+          <span>待补记余量</span>
+          <strong class="${pend.total > 0 ? 'warn' : ''}">${tSize(pend.total)}</strong>
+          <small>入站 rx ${tSize(pend.rx)} · 出站 tx ${tSize(pend.tx)} · 最近入账 ${t.lastIngestTs ? tDate(t.lastIngestTs) : '—'}</small>
+        </div>
+      </div>
+      <div class="at-note">${esc(t.note || '')}<br>近 24h 入站 ${tSize(t.rx24hBytes)} · 出站 ${tSize(t.tx24hBytes)} · 单样本最大 ${tSize(t.maxSampleBytes)} · ≥200MB 样本 ${t.largeSamples || 0} 个 · uptime 回退（重启）${n.reboots24h || 0} 次</div>
+      <ul class="at-issues">
+        ${issues.map((i) => `<li class="${esc(i.level)}"><i></i><span>${esc(i.text)}</span></li>`).join('')}
+        ${a.level !== 'ok' ? `<li class="info"><i></i><span>运维提示：${esc(a.label || 'Agent 版本落后')}${a.updatePending ? '（已请求更新，等待节点下一次上报）' : ''}</span></li>` : ''}
+        ${!issues.length && a.level === 'ok' ? '<li class="ok"><i></i><span>未发现数据异常</span></li>' : ''}
+      </ul>
+      <details class="at-details">
+        <summary>缺口与事件台账明细</summary>
+        <div class="at-sub">近 24 小时节点自身缺口（${c24.nodeGapCount || 0} 段，共 ${tDur(c24.missingSec)}）</div>
+        ${gaps.length ? `<ul class="at-list">${gaps.map((g) => `<li><span>${tDate(g.from)} – ${tDate(g.to)}</span><em>${tDur(g.durationSec)}</em></li>`).join('')}</ul>${c24.gapsTruncated ? '<div class="at-small">仅显示最近 20 段</div>' : ''}` : '<div class="at-small">没有节点自身缺口</div>'}
+        <div class="at-sub">流量防呆事件台账（近 7 天${events.length ? '，最近 ' + events.length + ' 条' : ''}）</div>
+        ${events.length ? `<table class="tbl at-ev"><thead><tr><th>时间</th><th>类型</th><th>方向</th><th style="text-align:right">数值（补记=原应记增量；重置/共用=当时累计读数）</th></tr></thead><tbody>${events.map((e) => `<tr><td>${tDate(e.ts)}</td><td>${esc(T_KIND[e.kind] || e.kind)}</td><td>${e.direction === 'rx' ? '入站 rx' : e.direction === 'tx' ? '出站 tx' : esc(e.direction || '—')}</td><td style="text-align:right">${tSize(e.bytes)}</td></tr>`).join('')}</tbody></table>` : '<div class="at-small">近 7 天无防呆事件记录（事件台账从 v1.2.0 开始记录）</div>'}
+      </details>
+    </div>`;
+  }
+
+  function trustAdminHTML(data) {
+    const o = data.overall || {};
+    const counts = o.counts || {};
+    const gg = o.globalGaps || [];
+    const adv = o.advisories || {};
+    const nodes = data.nodes || [];
+    const ico = o.level === 'ok' ? '✓' : o.level === 'bad' ? '!' : '△';
+    const shown = gg.slice(-8);
+    return `<div class="at-overall level-${esc(o.level || 'warn')}">
+        <div class="at-overall-main">
+          <span class="at-ico">${ico}</span>
+          <div><b>${esc(o.label || '数据可信度')}</b><p>${esc(o.summary || '')}</p></div>
+        </div>
+        <div class="at-meta">
+          <span>启用节点 ${counts.total || 0} 台（在线 ${counts.online || 0}） · 可信 ${counts.ok || 0} · 有提示 ${counts.warn || 0} · 异常 ${counts.bad || 0}${counts.disabled ? ` · 已禁用 ${counts.disabled} 台` : ''}</span>
+          <span>诊断时间 ${tDate(data.generatedAt)} · 面板 v${esc(data.version || '')} · Agent 最新 v${esc(data.agentLatest || '')}</span>
+          <span>Agent 状态：${esc(adv.text || '—')}</span>
+        </div>
+      </div>
+      ${gg.length ? `<div class="at-global">
+        <b>全局观测缺口 ${o.globalGapCount || gg.length} 段 · 共 ${tDur(o.globalGapSec)}</b>
+        <span>区间内所有节点均无上报（面板未采集或整体网络中断），不计入各节点覆盖率。</span>
+        <ul>${shown.map((g) => `<li><span>${tDate(g.from)} – ${tDate(g.to)}</span><em>${tDur(g.durationSec)}</em></li>`).join('')}</ul>
+        ${gg.length > shown.length ? `<div class="at-small">仅显示最近 ${shown.length} 段</div>` : ''}
+      </div>` : ''}
+      ${nodes.length ? nodes.map(trustAdminNodeHTML).join('') : '<div class="hint-line">还没有节点。</div>'}
+      <div class="at-foot">${(data.notes || []).map((n) => `<div>· ${esc(n)}</div>`).join('')}</div>`;
+  }
+
+  async function loadAdminTrust() {
+    const box = $('#trustAdminBox');
+    if (!box) return;
+    try {
+      const data = await api('/api/admin/trust');
+      box.innerHTML = trustAdminHTML(data);
+    } catch (err) {
+      box.innerHTML = `<div class="hint-line" style="color:#c02525">数据可信度加载失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  $('#trustAdminRefresh').addEventListener('click', async () => {
+    const btn = $('#trustAdminRefresh');
+    btn.disabled = true;
+    try { await loadAdminTrust(); } finally { btn.disabled = false; }
+  });
+
   async function loadVersion() {
     try {
       const h = await api('/api/health');
@@ -498,7 +647,7 @@
   (async function boot() {
     const me = await api('/api/me');
     $('#who').textContent = me.username;
-    await Promise.all([loadNodes(), loadProbes(), loadUsers(), loadSettings(), loadCountries(), loadVersion()]);
+    await Promise.all([loadNodes(), loadAdminTrust(), loadProbes(), loadUsers(), loadSettings(), loadCountries(), loadVersion()]);
     setInterval(() => { loadNodes().catch(() => {}); }, 20000);
   })();
 })();

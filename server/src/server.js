@@ -6,10 +6,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, rollup, prune } = require('./db');
+const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, trafficEventQ, rollup, prune } = require('./db');
 const auth = require('./auth');
 const { guessCountry, COUNTRY_NAMES } = require('./country');
 const { APP_VERSION } = require('./version');
+const { publicReport: trustPublicReport, adminReport: trustAdminReport, invalidateTrustCache } = require('./trust');
 
 const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -443,24 +444,30 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
      累计值变小视为计数器重置（重启），本次增量记 0 并以新值重新起算。 */
   const rxTotal = Math.max(0, int(m.rxBytes));
   const txTotal = Math.max(0, int(m.txBytes));
-  const prev = lastBytes.get(node.id);
+  /* 水位线优先取内存；服务刚重启时用 nodes 里落库的上一轮状态恢复，
+     这样停机期间产生的流量与尚未补记的余量都不会因为重建容器而丢失。 */
+  const prev = lastBytes.get(node.id) || (node.last_ingest_ts ? {
+    rx: Number(node.last_rx_wm) || 0, tx: Number(node.last_tx_wm) || 0,
+    lr: Number(node.last_rx_total) || 0, lt: Number(node.last_tx_total) || 0,
+    ts: Number(node.last_ingest_ts) || 0,
+  } : undefined);
   const span = prev ? Math.max(1, ts - prev.ts) : 0;
   const capOf = (bps) => Math.max(CAP_FLOOR, Math.round(CAP_RATE * span), Math.round((bps / 8) * span * 4));
 
   /* 累计值 → 增量：水位线 wm 只前进不后退；单次超过上限时分批补记（余量下次继续记）。
      last 是本节点上一次上报的原始累计值，用来判断「变小」是重启还是多机共用 token。 */
   const accumulate = (total, wm, last, bps, kind) => {
-    if (last == null) return { delta: 0, wm: total, tag: '', log: '' };
+    if (last == null) return { delta: 0, wm: total, tag: '', log: '', amount: 0 };
     if (total >= last) {
       const d = Math.max(0, total - (wm ?? 0));
       const cap = capOf(bps);
-      if (d <= cap) return { delta: d, wm: total, tag: '', log: '' };
-      return { delta: cap, wm: (wm ?? 0) + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记` };
+      if (d <= cap) return { delta: d, wm: total, tag: '', log: '', amount: d };
+      return { delta: cap, wm: (wm ?? 0) + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记`, amount: d };
     }
     if (total < last * 0.2) {
-      return { delta: 0, wm: total, tag: 'reset', log: `${kind} 累计值归零（机器重启？），以 ${gb(total)} GB 重新起算` };
+      return { delta: 0, wm: total, tag: 'reset', log: `${kind} 累计值归零（机器重启？），以 ${gb(total)} GB 重新起算`, amount: total };
     }
-    return { delta: 0, wm: wm ?? total, tag: 'shared', log: `${kind} 累计值变小（疑似同一 token 被多台机器共用），本次忽略` };
+    return { delta: 0, wm: wm ?? total, tag: 'shared', log: `${kind} 累计值变小（疑似同一 token 被多台机器共用），本次忽略`, amount: total };
   };
 
   const rx = accumulate(rxTotal, prev?.rx, prev?.lr, netRxBps, 'rx');
@@ -468,9 +475,18 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   const rxDelta = rx.delta, txDelta = tx.delta;
   if (rx.log) warnOnce(node, 'rx-' + rx.tag, rx.log);
   if (tx.log) warnOnce(node, 'tx-' + tx.tag, tx.log);
+  /* 写入防呆事件台账，供数据可信度诊断与管理员排查（保留策略随 prune 清理） */
+  for (const [dir, res] of [['rx', rx], ['tx', tx]]) {
+    if (!res.tag) continue;
+    try { trafficEventQ.ins.run(node.id, ts, res.tag, dir, Math.max(0, Math.round(Number(res.amount) || 0))); }
+    catch (e) { console.error('[traffic-event]', e.message); }
+  }
 
   if (rxTotal > 0 || txTotal > 0) {
-    lastBytes.set(node.id, { rx: rx.wm, tx: tx.wm, lr: rxTotal, lt: txTotal, ts });
+    const state = { rx: rx.wm, tx: tx.wm, lr: rxTotal, lt: txTotal, ts };
+    lastBytes.set(node.id, state);
+    try { nodeQ.setTrafficState.run(state.lr, state.lt, state.rx, state.tx, state.ts, node.id); }
+    catch (e) { console.error('[traffic-state]', e.message); }
   }
 
   metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
@@ -538,6 +554,7 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   );
   /* 新上报会改变在线状态条，清掉该节点的缓存，让仪表盘下一次刷新就能看到 */
   uptimeCache.delete(node.id);
+  invalidateTrustCache();
 
   const reply = { ok: true, id: node.id, ts, interval: Number(getSetting('interval', '60')) };
   if (agentVersion && node.update_requested && cmpVersion(agentVersion, AGENT_LATEST) < 0) {
@@ -618,6 +635,12 @@ route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
       monthTxGb: +(tx / 1024 ** 3).toFixed(2),
     },
   });
+});
+
+/* 数据可信度（公开只读）：访客与登录用户看到相同的结论与依据，不含 Agent / 防呆运维明细 */
+route('GET', /^\/api\/trust$/, async (req, res, _p, _b, ctx) => {
+  if (!readOnly(ctx, res)) return;
+  json(res, 200, trustPublicReport(now()));
 });
 
 route('GET', /^\/api\/node\/(\d+)$/, async (req, res, [_id], _b, ctx) => {
@@ -762,6 +785,12 @@ route('GET', /^\/api\/admin\/nodes$/, async (req, res, _p, _b, ctx) => {
   json(res, 200, { nodes: list, agentLatest: AGENT_LATEST });
 });
 
+/* 数据可信度（管理员）：完整明细——上报节奏、流量台账、防呆事件、Agent 版本与待更新状态 */
+route('GET', /^\/api\/admin\/trust$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, trustAdminReport(now()));
+});
+
 route('GET', /^\/api\/admin\/update-check$/, async (req, res, _p, _b, ctx) => {
   if (!adminOnly(ctx, res)) return;
   const rel = await fetchLatestRelease();
@@ -790,6 +819,7 @@ route('POST', /^\/api\/admin\/nodes$/, async (req, res, _p, body, ctx) => {
   const name = String(body.name || '').trim().slice(0, 64) || '新节点';
   const token = auth.newNodeToken();
   const info = nodeQ.ins.run(name, token, 0, now());
+  invalidateTrustCache();
   json(res, 200, { ok: true, id: Number(info.lastInsertRowid), token });
 });
 
@@ -798,6 +828,7 @@ route('PATCH', /^\/api\/admin\/nodes\/order$/, async (req, res, _p, body, ctx) =
   const ids = Array.isArray(body.ids) ? body.ids.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0) : [];
   if (!ids.length) return json(res, 400, { error: '缺少节点顺序' });
   ids.forEach((id, i) => nodeQ.setSort.run((i + 1) * 10, id));
+  invalidateTrustCache();
   json(res, 200, { ok: true, count: ids.length });
 });
 
@@ -813,6 +844,7 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
       return json(res, 400, { error: `该节点 Agent 已是最新版本 v${AGENT_LATEST}` });
     }
     if (!n.update_requested) nodeQ.requestUpdate.run(now(), n.id);
+    invalidateTrustCache();
     return json(res, 200, { ok: true, requested: true, pending: true, agentLatest: AGENT_LATEST });
   }
   if (typeof body.name === 'string' && body.name.trim()) nodeQ.setName.run(body.name.trim().slice(0, 64), n.id);
@@ -826,8 +858,10 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
   if (body.resetToken) {
     const token = auth.newNodeToken();
     nodeQ.setToken.run(token, n.id);
+    invalidateTrustCache();
     return json(res, 200, { ok: true, token });
   }
+  invalidateTrustCache();
   json(res, 200, { ok: true });
 });
 
@@ -835,6 +869,7 @@ route('DELETE', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], _b, ctx) 
   if (!adminOnly(ctx, res)) return;
   nodeQ.del.run(Number(id));
   uptimeCache.delete(Number(id));
+  invalidateTrustCache();
   json(res, 200, { ok: true });
 });
 
@@ -1010,6 +1045,7 @@ route('PATCH', /^\/api\/admin\/settings$/, async (req, res, _p, body, ctx) => {
   if (Number.isFinite(Number(body.interval))) {
     setSetting('interval', Math.min(3600, Math.max(10, Math.round(Number(body.interval)))));
   }
+  invalidateTrustCache();
   json(res, 200, { ok: true });
 });
 
