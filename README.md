@@ -97,7 +97,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.2`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.3`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -209,8 +209,8 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 - **近 24 小时观测覆盖率**：只对可观测时段计算。先找所有节点都没有数据的「全局观测缺口」，再从每个节点自己的缺口里扣除与全局缺口重合的部分，剩下的才是「节点自身缺口」。节点覆盖率 = `(可观测时长 − 节点自身缺口时长) / 可观测时长`；节点单独掉线会拉低自己的覆盖率，而面板停机、升级等整体无数据只记在全局缺口里，不会把每个节点都误判成离线。新建节点从创建时间起算。
 - **近 30 天原始样本覆盖**：从节点创建时间、原始数据保留起点、30 天前三者取较晚者作为应有覆盖起点，统计有样本的自然小时桶占比（由 `metrics_hours` 小时索引表实时维护，旧库升级时自动从 `metrics` 一次性回填，因此查询无需扫描 30 天原始明细）。若后台把原始数据保留设为少于 30 天（例如 7 天），按保留窗口计算并标注「原始样本仅保留 N 天」，不把正常清理当成缺失；更早的流量仍保存在 `metrics_daily` 日聚合中。非保留策略原因导致覆盖率低于 99.5% 时给出提示，例如节点中途才开始上报、长时间离线导致整段数据缺失。
 - **流量统计**：近 24h 入站/出站量来自该节点 `metrics` 的 `rx_bytes` / `tx_bytes` 增量之和。防呆事件按类型分级：
-  - `shared`（疑似同一 token 被多台机器共用，累计值回落到原值 20%–95% 之间，即跌幅超过 5%）→ **red / 数据异常**，该次异常增量已被忽略，提示流量统计可能不完整；
-  - `reset`（累计值跌到原值 20% 以下，通常是重启/计数器归零）或 `pending > 0`（有突发流量正在分批补记）→ **yellow / 有提示**，当前数字可能暂时偏低或重置瞬间有少量流量未计入；
+  - 累计值下跌幅超过 5% 时**先不直接判 red**：保持旧水位线，并记一条暂定 `reset`（yellow）。下一轮若仍在新低位继续增长 → 确认只是单机计数器/网卡重置，从新的低位继续计数；下一轮若回弹到旧水位线以上 → 说明存在两个不同的累计计数器交替上报，暂定事件升级为 `shared`（**red / 数据异常**，疑似同一 token 被多台机器共用），提示流量统计可能不完整；
+  - `reset`（大幅回落经确认或暂定的单机重置）或 `pending > 0`（有突发流量正在分批补记）→ **yellow / 有提示**，当前数字可能暂时偏低或重置瞬间有少量流量未计入；
   - `drift`（累计值只回落不超过 5%，更可能是网卡/接口统计抖动或单个接口被重置，不满足共用 token 的大幅回退特征）→ **yellow / 有提示**，只少计回落瞬间的少量字节，不会误报成「数据异常」；
   - `defer` 已全部追平（`pending = 0`）→ 仍为 **green / 正常**，只在说明里记录曾经触发分批补记且已记完整。
 - **总体等级**：任一启用节点为 bad → 发现数据异常；否则有任何节点为 warn、存在全局观测缺口或无启用节点 → 部分数据有缺口；否则全部可信。节点等级只来自该节点自身的缺口、历史覆盖与流量事件；全局缺口只影响总体，不归咎于单个节点。
@@ -218,7 +218,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 ### 流量水位线与事件台账
 
 - `nodes` 表新增 `last_rx_total / last_tx_total / last_rx_wm / last_tx_wm / last_ingest_ts`。每次上报除更新内存水位线外也写入数据库；容器重建/服务重启后的第一次上报会从数据库恢复上次累计值、差分水位线与时间戳，因此停机/重启期间的流量与尚未补记完的余量都不会丢失。旧库启动时自动 `ALTER TABLE` 迁移，历史数据保留。
-- 新增 `traffic_events(id, node_id, ts, kind, direction, bytes)`：`kind` 为 `defer | drift | reset | shared`，`direction` 为 `rx | tx`；`bytes` 对 `defer` 是原本应记的增量，对 `drift/reset/shared` 是当时的累计读数。事件随 `retentionDays` 一起清理；删除节点时级联删除。事件台账从 v1.2.0 开始记录，更早的历史只能按样本覆盖与连续性判断（`drift` 分类从 v1.2.2 起区分）。
+- 新增 `traffic_events(id, node_id, ts, kind, direction, bytes)`：`kind` 为 `defer | drift | reset | shared`，`direction` 为 `rx | tx`；`bytes` 对 `defer` 是原本应记的增量，对 `drift/reset/shared` 是当时的累计读数。回落先记为 `reset`，若下一轮回弹确认共用 token 再把该条记录升级为 `shared`（因此 `shared` 的 `ts` 是实际回落发生的时间）。事件随 `retentionDays` 一起清理；删除节点时级联删除。事件台账从 v1.2.0 开始记录，更早的历史只能按样本覆盖与连续性判断（`drift` 分类从 v1.2.2 起、两段确认从 v1.2.3 起）。
 - 公开接口 `GET /api/trust`（访客可读，与 `/api/nodes` 共用 `readOnly` 守卫；后台关闭公开访问后返回 401）只返回公开字段；管理员接口 `GET /api/admin/trust`（需要管理员登录）返回完整明细。响应短时缓存 15 秒，上报写入或后台修改节点/系统设置后立即失效。
 
 ### 前台
@@ -235,7 +235,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.2`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.3`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -268,7 +268,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | --- | --- |
 | Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
 | push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
-| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.2`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.3`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
 | 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
 
 镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：

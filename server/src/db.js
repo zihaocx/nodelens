@@ -250,6 +250,7 @@ const nodeQ = {
 /* ---------------- 流量防呆事件 ---------------- */
 const trafficEventQ = {
   ins: db.prepare('INSERT INTO traffic_events(node_id, ts, kind, direction, bytes) VALUES(?,?,?,?,?)'),
+  setKind: db.prepare('UPDATE traffic_events SET kind = ? WHERE id = ?'),
   since: db.prepare('SELECT ts, kind, direction, bytes FROM traffic_events WHERE node_id = ? AND ts >= ? ORDER BY ts DESC, id DESC LIMIT ?'),
   counts: db.prepare(`SELECT kind, direction, COUNT(*) AS c, COALESCE(SUM(bytes), 0) AS bytes, MAX(ts) AS last_ts
     FROM traffic_events WHERE node_id = ? AND ts >= ? GROUP BY kind, direction`),

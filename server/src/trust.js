@@ -238,7 +238,7 @@ function analyzeNode(n, ctx) {
 
   const sharedNote = `检测到 ${guard24.shared} 次疑似多台机器共用同一 token；异常增量已忽略，流量统计可能不完整`;
   const pendingNote = `有 ${fmtBytes(pendingBytes)} 突发流量正在分批补记，当前流量数字可能暂时偏低，下一轮上报会继续补记`;
-  const resetNote = `流量累计计数器归零 ${guard24.reset} 次（可能重启），重置瞬间的少量流量未计入`;
+  const resetNote = `流量累计计数大幅回落/重置 ${guard24.reset} 次（可能重启或网卡/计数器重置），回落瞬间的少量流量未计入；若随后回弹才会判为疑似共用 token`;
   const driftNote = `流量累计计数小幅回落 ${guard24.drift} 次（可能网卡重置或统计抖动），回落瞬间的少量流量未计入`;
   const trafficLevel = !recent.length ? 'unknown'
     : (guard24.shared > 0 ? 'bad'

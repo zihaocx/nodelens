@@ -455,40 +455,59 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   const capOf = (bps) => Math.max(CAP_FLOOR, Math.round(CAP_RATE * span), Math.round((bps / 8) * span * 4));
 
   /* 累计值 → 增量：水位线 wm 只前进不后退；单次超过上限时分批补记（余量下次继续记）。
-     last 是本节点上一次上报的原始累计值，用来判断「变小」是重启还是多机共用 token。 */
-  const accumulate = (total, wm, last, bps, kind) => {
+     last 是上一次上报的原始累计值。累计值回落时先保持旧水位线并记一条暂定 reset：
+     - 下一轮仍在新低位继续增长 → 确认为单机计数器重置/网卡重置，从新的低位继续计数；
+     - 下一轮回弹到旧水位线以上 → 说明有两个不同的累计计数器交替上报，暂定的 reset 升级为 shared（疑似共用 token）。 */
+  const accumulate = (total, wm, last, bps, kind, pendingId) => {
+    const cap = capOf(bps);
     if (last == null) return { delta: 0, wm: total, tag: '', log: '', amount: 0 };
     if (total >= last) {
+      /* 上一轮大幅回落但尚未确认（或只是小幅 drift）：这次仍低于旧水位线 → 从新的低位恢复计数 */
+      if (wm != null && total < wm) {
+        const d = Math.max(0, total - last);
+        if (d <= cap) return { delta: d, wm: total, tag: '', log: '', amount: d };
+        return { delta: cap, wm: last + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记`, amount: d };
+      }
       const d = Math.max(0, total - (wm ?? 0));
-      const cap = capOf(bps);
-      if (d <= cap) return { delta: d, wm: total, tag: '', log: '', amount: d };
-      return { delta: cap, wm: (wm ?? 0) + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记`, amount: d };
-    }
-    if (total < last * 0.2) {
-      return { delta: 0, wm: total, tag: 'reset', log: `${kind} 累计值归零（机器重启？），以 ${gb(total)} GB 重新起算`, amount: total };
+      const confirmSharedId = pendingId || null;
+      const log = confirmSharedId ? `${kind} 累计值回弹超过原水位线，确认疑似同一 token 被多台机器共用` : '';
+      if (d <= cap) return { delta: d, wm: total, tag: '', log, amount: d, confirmSharedId };
+      return { delta: cap, wm: (wm ?? 0) + cap, tag: 'defer', log: `${kind} 单次增量 ${gb(d)} GB 超过上限，余量分批补记`, amount: d, confirmSharedId };
     }
     /* 只回落一小截（<=5%）：更像网卡/接口计数抖动或单个接口被重置，不足以判定另一台机器在共用 token；
        仍按旧水位线等待累计值追平，回落掉的少量字节视为未计入，并单独记为 drift 供诊断提示。 */
     if (total >= last * 0.95) {
       return { delta: 0, wm: wm ?? total, tag: 'drift', log: `${kind} 累计值小幅回落 ${gb(last - total)} GB（网卡重置或统计抖动），暂按原水位线等待追平`, amount: total };
     }
-    return { delta: 0, wm: wm ?? total, tag: 'shared', log: `${kind} 累计值变小（疑似同一 token 被多台机器共用），本次忽略`, amount: total };
+    /* 跌幅超过 5%：先保持旧水位线、记暂定 reset，等下一轮确认是单机计数重置还是两台机器交替 */
+    return { delta: 0, wm: wm ?? total, tag: 'reset', log: `${kind} 累计值回落至原值的 ${Math.round((total / last) * 100)}%（可能计数器重置；若随后回弹则确认多机共用 token）`, amount: total };
   };
 
-  const rx = accumulate(rxTotal, prev?.rx, prev?.lr, netRxBps, 'rx');
-  const tx = accumulate(txTotal, prev?.tx, prev?.lt, netTxBps, 'tx');
+  const rx = accumulate(rxTotal, prev?.rx, prev?.lr, netRxBps, 'rx', prev?.pendingRxId || null);
+  const tx = accumulate(txTotal, prev?.tx, prev?.lt, netTxBps, 'tx', prev?.pendingTxId || null);
   const rxDelta = rx.delta, txDelta = tx.delta;
-  if (rx.log) warnOnce(node, 'rx-' + rx.tag, rx.log);
-  if (tx.log) warnOnce(node, 'tx-' + tx.tag, tx.log);
+  if (rx.log) warnOnce(node, 'rx-' + (rx.tag || 'shared'), rx.log);
+  if (tx.log) warnOnce(node, 'tx-' + (tx.tag || 'shared'), tx.log);
   /* 写入防呆事件台账，供数据可信度诊断与管理员排查（保留策略随 prune 清理） */
+  let pendingRxId = null, pendingTxId = null;
   for (const [dir, res] of [['rx', rx], ['tx', tx]]) {
-    if (!res.tag) continue;
-    try { trafficEventQ.ins.run(node.id, ts, res.tag, dir, Math.max(0, Math.round(Number(res.amount) || 0))); }
-    catch (e) { console.error('[traffic-event]', e.message); }
+    try {
+      /* 回弹确认多机共用：把暂定的 reset 升级为 shared */
+      if (res.confirmSharedId) trafficEventQ.setKind.run('shared', res.confirmSharedId);
+      if (!res.tag) continue;
+      const info = trafficEventQ.ins.run(node.id, ts, res.tag, dir, Math.max(0, Math.round(Number(res.amount) || 0)));
+      if (res.tag === 'reset') {
+        if (dir === 'rx') pendingRxId = Number(info.lastInsertRowid);
+        else pendingTxId = Number(info.lastInsertRowid);
+      }
+    } catch (e) { console.error('[traffic-event]', e.message); }
   }
 
   if (rxTotal > 0 || txTotal > 0) {
-    const state = { rx: rx.wm, tx: tx.wm, lr: rxTotal, lt: txTotal, ts };
+    const state = {
+      rx: rx.wm, tx: tx.wm, lr: rxTotal, lt: txTotal, ts,
+      pendingRxId, pendingTxId,
+    };
     lastBytes.set(node.id, state);
     try { nodeQ.setTrafficState.run(state.lr, state.lt, state.rx, state.tx, state.ts, node.id); }
     catch (e) { console.error('[traffic-state]', e.message); }

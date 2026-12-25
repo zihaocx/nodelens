@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.2');
+    assert.equal(health.data.version, '1.2.3');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.2');
+    assert.equal(r.data.current, '1.2.3');
     assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.2$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.3$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.2');
+    assert.equal(pub.data.version, '1.2.3');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.2');
+    assert.equal(adm.data.version, '1.2.3');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -508,7 +508,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(pn.level, 'ok');
     assert.ok(!pn.issues.some((i) => i.code === 'traffic_pending'));
 
-    /* 同一 token 被多台机器交替使用：累计值在原值 20%~100% 之间回退 → shared */
+    /* 同一 token 被多台机器交替使用：高位 1,000,000 → 低位 500,000 → 高位 1,200,000。单次回落先暂定 reset，回弹才确认 shared */
     const fault = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-共用风险' } });
     const faultId = fault.data.id;
     const first = payload('1.0.0');
@@ -517,6 +517,30 @@ describe('NodeLens v1.2 integration', () => {
     const bounced = payload('1.0.0');
     bounced.metrics.rxBytes = 500_000;
     assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: bounced })).status, 200);
+    /* 刚回落的一次：只记暂定 reset（黄色），保留旧水位线，不能直接断言多机共用 */
+    pub = await api('/api/trust');
+    pn = pub.data.nodes.find((x) => x.id === faultId);
+    assert.equal(pn.level, 'warn');
+    assert.equal(pn.traffic.level, 'warn');
+    assert.equal(pn.traffic.status, '有提示');
+    assert.match(pn.traffic.note, /大幅回落/);
+    assert.ok(pn.issues.some((i) => i.code === 'traffic_reset' && i.level === 'warn'));
+    assert.ok(!pn.issues.some((i) => i.code === 'traffic_shared'));
+    let fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
+    assert.equal(fa.traffic.guard24h.shared, 0);
+    assert.equal(fa.traffic.guard24h.reset, 1);
+    assert.equal(fa.traffic.events.length, 1);
+    assert.equal(fa.traffic.events[0].kind, 'reset');
+    assert.equal(fa.traffic.events[0].direction, 'rx');
+    assert.equal(fa.traffic.events[0].bytes, 500_000);
+    assert.equal(fa.traffic.watermarks.rx, 1_000_000);
+    assert.equal(fa.traffic.lastTotals.rx, 500_000);
+    assert.equal(pub.data.overall.level, 'warn');
+
+    /* 另一台机器的计数器回到旧水位线以上：回弹确认 → 暂定 reset 升级为 shared，并从旧水位线之后补记 200,000 */
+    const rebound = payload('1.0.0');
+    rebound.metrics.rxBytes = 1_200_000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: rebound })).status, 200);
     pub = await api('/api/trust');
     pn = pub.data.nodes.find((x) => x.id === faultId);
     assert.equal(pn.level, 'bad');
@@ -526,14 +550,17 @@ describe('NodeLens v1.2 integration', () => {
     assert.match(pn.traffic.note, /共用同一 token/);
     assert.ok(pn.issues.some((i) => i.code === 'traffic_shared' && i.level === 'bad'));
     assert.equal(pub.data.overall.level, 'bad');
-    let fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
+    fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
     assert.equal(fa.traffic.guard24h.shared, 1);
     assert.equal(fa.traffic.guard24h.reset, 0);
+    assert.equal(fa.traffic.events.length, 1);
     assert.equal(fa.traffic.events[0].kind, 'shared');
     assert.equal(fa.traffic.events[0].bytes, 500_000);
     assert.equal(fa.traffic.events[0].direction, 'rx');
+    assert.equal(fa.traffic.watermarks.rx, 1_200_000);
+    assert.equal(fa.traffic.lastTotals.rx, 1_200_000);
 
-    /* 计数进一步跌到 20% 以下 → reset（计数器归零/重启） */
+    /* 单机计数从 1,200,000 大跌到 90,000（20% 以下）→ 暂定 reset；下一轮仍在低位增长到 100,000 → 确认只是单机重置，不会升级成 shared */
     const reset = payload('1.0.0');
     reset.metrics.rxBytes = 90_000;
     assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: reset })).status, 200);
@@ -541,7 +568,17 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(fa.traffic.guard24h.shared, 1);
     assert.equal(fa.traffic.guard24h.reset, 1);
     assert.ok(fa.traffic.events.some((e) => e.kind === 'reset'));
-    assert.equal(fa.traffic.watermarks.rx, 90_000);
+    assert.equal(fa.traffic.watermarks.rx, 1_200_000);
+    assert.equal(fa.traffic.lastTotals.rx, 90_000);
+    const stillLow = payload('1.0.0');
+    stillLow.metrics.rxBytes = 100_000;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: fault.data.token, body: stillLow })).status, 200);
+    fa = (await api('/api/admin/trust', { cookie })).data.nodes.find((x) => x.id === faultId);
+    assert.equal(fa.traffic.guard24h.shared, 1);
+    assert.equal(fa.traffic.guard24h.reset, 1);
+    assert.equal(fa.traffic.watermarks.rx, 100_000);
+    assert.equal(fa.traffic.lastTotals.rx, 100_000);
+    assert.equal(fa.traffic.pendingBytes.total, 0);
 
     /* 累计值只回落 0.1%（网卡/接口计数抖动或单接口重置）：只记 drift 提示，不误报疑似共用 token */
     const driftNode = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-小幅回落' } });

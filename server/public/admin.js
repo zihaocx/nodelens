@@ -446,7 +446,7 @@
 
   /* ---------------- 数据可信度（管理员完整明细） ---------------- */
   const T_LABEL = { ok: '可信', warn: '基本可信', bad: '数据异常' };
-  const T_KIND = { defer: '分批补记', drift: '计数小幅回落', reset: '计数器归零', shared: '疑似共用 token' };
+  const T_KIND = { defer: '分批补记', drift: '小幅回落', reset: '计数重置/回落', shared: '疑似共用 token' };
   const tSize = (bytes) => {
     const n = Math.max(0, Number(bytes) || 0);
     if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
