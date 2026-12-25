@@ -467,6 +467,11 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
     if (total < last * 0.2) {
       return { delta: 0, wm: total, tag: 'reset', log: `${kind} 累计值归零（机器重启？），以 ${gb(total)} GB 重新起算`, amount: total };
     }
+    /* 只回落一小截（<=5%）：更像网卡/接口计数抖动或单个接口被重置，不足以判定另一台机器在共用 token；
+       仍按旧水位线等待累计值追平，回落掉的少量字节视为未计入，并单独记为 drift 供诊断提示。 */
+    if (total >= last * 0.95) {
+      return { delta: 0, wm: wm ?? total, tag: 'drift', log: `${kind} 累计值小幅回落 ${gb(last - total)} GB（网卡重置或统计抖动），暂按原水位线等待追平`, amount: total };
+    }
     return { delta: 0, wm: wm ?? total, tag: 'shared', log: `${kind} 累计值变小（疑似同一 token 被多台机器共用），本次忽略`, amount: total };
   };
 

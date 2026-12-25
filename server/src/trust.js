@@ -216,7 +216,7 @@ function analyzeNode(n, ctx) {
     if (Math.max(rx, tx) >= 200 * 1024 * 1024) largeSamples++; // >=200 MB/样本 只作参考
   }
   const countEvents = (since) => {
-    const out = { defer: 0, reset: 0, shared: 0 };
+    const out = { defer: 0, drift: 0, reset: 0, shared: 0 };
     for (const r of q.eventCounts.all(n.id, since)) {
       if (out[r.kind] !== undefined) out[r.kind] += Number(r.c) || 0;
     }
@@ -236,13 +236,19 @@ function analyzeNode(n, ctx) {
   const pendingTx = lastIngestTs ? Math.max(0, lastTxTotal - lastTxWm) : 0;
   const pendingBytes = pendingRx + pendingTx;
 
+  const sharedNote = `检测到 ${guard24.shared} 次疑似多台机器共用同一 token；异常增量已忽略，流量统计可能不完整`;
+  const pendingNote = `有 ${fmtBytes(pendingBytes)} 突发流量正在分批补记，当前流量数字可能暂时偏低，下一轮上报会继续补记`;
+  const resetNote = `流量累计计数器归零 ${guard24.reset} 次（可能重启），重置瞬间的少量流量未计入`;
+  const driftNote = `流量累计计数小幅回落 ${guard24.drift} 次（可能网卡重置或统计抖动），回落瞬间的少量流量未计入`;
   const trafficLevel = !recent.length ? 'unknown'
-    : (guard24.shared > 0 ? 'bad' : (guard24.reset > 0 || pendingBytes > 0 ? 'warn' : 'ok'));
+    : (guard24.shared > 0 ? 'bad'
+      : (guard24.reset > 0 || guard24.drift > 0 || pendingBytes > 0 ? 'warn' : 'ok'));
   let trafficNote;
   if (!recent.length) trafficNote = '近 24 小时暂无流量样本';
-  else if (guard24.shared > 0) trafficNote = `检测到 ${guard24.shared} 次疑似多台机器共用同一 token；异常增量已忽略，流量统计可能不完整`;
-  else if (pendingBytes > 0) trafficNote = `有 ${fmtBytes(pendingBytes)} 突发流量正在分批补记，当前流量数字可能暂时偏低，下一轮上报会继续补记`;
-  else if (guard24.reset > 0) trafficNote = `流量累计计数器归零 ${guard24.reset} 次（可能重启），重置瞬间的少量流量未计入`;
+  else if (guard24.shared > 0) trafficNote = sharedNote;
+  else if (pendingBytes > 0) trafficNote = pendingNote;
+  else if (guard24.reset > 0) trafficNote = resetNote;
+  else if (guard24.drift > 0) trafficNote = driftNote;
   else if (guard24.defer > 0) trafficNote = '曾触发大流量分批补记，余量已全部追平，流量记录完整';
   else trafficNote = '流量增量核对正常，未触发异常保护';
   const trafficStatus = trafficLevel === 'bad' ? '发现异常'
@@ -283,12 +289,15 @@ function analyzeNode(n, ctx) {
       });
     }
     if (guard24.shared > 0) {
-      issues.push({ level: 'bad', code: 'traffic_shared', text: trafficNote });
+      issues.push({ level: 'bad', code: 'traffic_shared', text: sharedNote });
     }
     if (pendingBytes > 0) {
-      issues.push({ level: 'warn', code: 'traffic_pending', text: trafficNote });
+      issues.push({ level: 'warn', code: 'traffic_pending', text: pendingNote });
     } else if (guard24.reset > 0) {
-      issues.push({ level: 'warn', code: 'traffic_reset', text: trafficNote });
+      issues.push({ level: 'warn', code: 'traffic_reset', text: resetNote });
+    }
+    if (guard24.drift > 0) {
+      issues.push({ level: 'warn', code: 'traffic_drift', text: driftNote });
     }
     if (!traffic.retentionLimited && pct30 < 99.5) {
       issues.push({

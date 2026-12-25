@@ -446,7 +446,7 @@
 
   /* ---------------- 数据可信度（管理员完整明细） ---------------- */
   const T_LABEL = { ok: '可信', warn: '基本可信', bad: '数据异常' };
-  const T_KIND = { defer: '分批补记', reset: '计数器归零', shared: '疑似共用 token' };
+  const T_KIND = { defer: '分批补记', drift: '计数小幅回落', reset: '计数器归零', shared: '疑似共用 token' };
   const tSize = (bytes) => {
     const n = Math.max(0, Number(bytes) || 0);
     if (n >= 1024 ** 4) return (n / 1024 ** 4).toFixed(2) + ' TB';
@@ -478,13 +478,13 @@
     const cad = n.cadence || {};
     const a = n.agent || {};
     const t = n.traffic || {};
-    const g24 = t.guard24h || { defer: 0, reset: 0, shared: 0 };
-    const g7 = t.guard7d || { defer: 0, reset: 0, shared: 0 };
+    const g24 = t.guard24h || { defer: 0, drift: 0, reset: 0, shared: 0 };
+    const g7 = t.guard7d || { defer: 0, drift: 0, reset: 0, shared: 0 };
     const pend = t.pendingBytes || { rx: 0, tx: 0, total: 0 };
     const pct24 = c24.pct == null ? '—' : Number(c24.pct).toFixed(1) + '%';
     const pct30 = c30.pct == null ? '—' : Number(c30.pct).toFixed(1) + '%';
-    const guardLevel = g24.shared > 0 ? 'bad' : (g24.reset > 0 || pend.total > 0 ? 'warn' : 'ok');
-    const guardLabel = g24.shared > 0 ? '发现异常' : (pend.total > 0 ? '补记中' : (g24.reset > 0 ? '有重置' : '正常'));
+    const guardLevel = g24.shared > 0 ? 'bad' : (g24.reset > 0 || (g24.drift || 0) > 0 || pend.total > 0 ? 'warn' : 'ok');
+    const guardLabel = g24.shared > 0 ? '发现异常' : (pend.total > 0 ? '补记中' : ((g24.reset > 0 || (g24.drift || 0) > 0) ? '有提示' : '正常'));
     const events = Array.isArray(t.events) ? t.events : [];
     const gaps = c24.gaps || [];
     const agentCls = a.level === 'ok' ? 'ok' : 'warn';
@@ -523,7 +523,7 @@
         <div class="at-cell">
           <span>流量防呆事件（24h / 7d）</span>
           <strong class="${guardLevel}">${guardLabel}</strong>
-          <small>24h：补记 ${g24.defer} / 重置 ${g24.reset} / 共用 ${g24.shared}　7d：${g7.defer} / ${g7.reset} / ${g7.shared}</small>
+          <small>24h：补记 ${g24.defer} / 小回落 ${g24.drift || 0} / 重置 ${g24.reset} / 共用 ${g24.shared}　7d：${g7.defer} / ${g7.drift || 0} / ${g7.reset} / ${g7.shared}</small>
         </div>
         <div class="at-cell">
           <span>待补记余量</span>
