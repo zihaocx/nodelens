@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
-const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, probeQ, probeLatQ, trafficEventQ, rollup, prune } = require('./db');
+const { db, DATA_DIR, getSetting, setSetting, userQ, nodeQ, metricQ, metricHourQ, probeQ, probeLatQ, trafficEventQ, rollup, prune } = require('./db');
 const auth = require('./auth');
 const { guessCountry, COUNTRY_NAMES } = require('./country');
 const { APP_VERSION } = require('./version');
@@ -492,6 +492,8 @@ route('POST', /^\/api\/ingest$/, async (req, res, _p, body) => {
   metricQ.ins.run(node.id, ts, cpu, num(m.load1), num(m.load5), num(m.load15),
     memUsedKb, swapKb, diskUsedKb,
     netRxBps, netTxBps, rxDelta, txDelta, int(m.uptimeS));
+  try { metricHourQ.touch.run(node.id, Math.floor(ts / 3600)); }
+  catch (e) { console.error('[metric-hour]', e.message); }
 
   /* 老 agent 报上来的 latency[{net,min,avg,max}]：按名字归到同名延迟目标上
      （内置的 电信/联通/移动/国际 现在也是普通目标），找不到同名目标就忽略 */

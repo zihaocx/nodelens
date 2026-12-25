@@ -97,7 +97,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.0`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.1`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -207,7 +207,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 - **缺口阈值**：相邻两次上报间隔超过 `max(180 秒, 面板设置的上报间隔 × 3)` 记为一个缺口；可通过后台「系统设置 → 上报间隔」调整参考值。
 - **近 24 小时观测覆盖率**：只对可观测时段计算。先找所有节点都没有数据的「全局观测缺口」，再从每个节点自己的缺口里扣除与全局缺口重合的部分，剩下的才是「节点自身缺口」。节点覆盖率 = `(可观测时长 − 节点自身缺口时长) / 可观测时长`；节点单独掉线会拉低自己的覆盖率，而面板停机、升级等整体无数据只记在全局缺口里，不会把每个节点都误判成离线。新建节点从创建时间起算。
-- **近 30 天原始样本覆盖**：从节点创建时间、原始数据保留起点、30 天前三者取较晚者作为应有覆盖起点，统计有样本的自然小时桶占比。若后台把原始数据保留设为少于 30 天（例如 7 天），按保留窗口计算并标注「原始样本仅保留 N 天」，不把正常清理当成缺失；更早的流量仍保存在 `metrics_daily` 日聚合中。非保留策略原因导致覆盖率低于 99.5% 时给出提示，例如节点中途才开始上报、长时间离线导致整段数据缺失。
+- **近 30 天原始样本覆盖**：从节点创建时间、原始数据保留起点、30 天前三者取较晚者作为应有覆盖起点，统计有样本的自然小时桶占比（由 `metrics_hours` 小时索引表实时维护，旧库升级时自动从 `metrics` 一次性回填，因此查询无需扫描 30 天原始明细）。若后台把原始数据保留设为少于 30 天（例如 7 天），按保留窗口计算并标注「原始样本仅保留 N 天」，不把正常清理当成缺失；更早的流量仍保存在 `metrics_daily` 日聚合中。非保留策略原因导致覆盖率低于 99.5% 时给出提示，例如节点中途才开始上报、长时间离线导致整段数据缺失。
 - **流量统计**：近 24h 入站/出站量来自该节点 `metrics` 的 `rx_bytes` / `tx_bytes` 增量之和。防呆事件按类型分级：
   - `shared`（疑似同一 token 被多台机器共用，累计值在原值 20%–100% 之间来回变化）→ **red / 数据异常**，该次异常增量已被忽略，提示流量统计可能不完整；
   - `reset`（累计值跌到原值 20% 以下，通常是重启/计数器归零）或 `pending > 0`（有突发流量正在分批补记）→ **yellow / 有提示**，当前数字可能暂时偏低或重置瞬间有少量流量未计入；
@@ -234,7 +234,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.0`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.1`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -283,7 +283,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ```
 agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>)
-面板 (Node) --存储-->     SQLite: nodes / metrics / latency / probes / probe_latency / metrics_daily
+面板 (Node) --存储-->     SQLite: nodes / metrics / metrics_hours / metrics_daily / traffic_events / latency / probes / probe_latency
 浏览器      --读取-->     /api/nodes, /api/node/:id/series?range=1h|1d|1M|1Y
 ```
 

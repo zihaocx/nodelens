@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.0');
+    assert.equal(health.data.version, '1.2.1');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.0');
+    assert.equal(r.data.current, '1.2.1');
     assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.0$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.1$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.0');
+    assert.equal(pub.data.version, '1.2.1');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.0');
+    assert.equal(adm.data.version, '1.2.1');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -397,6 +397,8 @@ describe('NodeLens v1.2 integration', () => {
       ins.run(obsId, t);
       if (!(t > gapS && t < gapE)) ins.run(id, t);
     }
+    db.exec(`INSERT OR IGNORE INTO metrics_hours(node_id, hour)
+      SELECT DISTINCT node_id, CAST(ts / 3600 AS INTEGER) FROM metrics WHERE node_id IN (${id}, ${obsId})`);
     db.exec('COMMIT');
     db.close();
 
@@ -552,6 +554,8 @@ describe('NodeLens v1.2 integration', () => {
     const ins = db.prepare('INSERT OR IGNORE INTO metrics(node_id, ts) VALUES(?,?)');
     db.exec('BEGIN');
     for (let t = now - 86400; t <= now; t += 60) ins.run(id, t);
+    db.prepare(`INSERT OR IGNORE INTO metrics_hours(node_id, hour)
+      SELECT DISTINCT node_id, CAST(ts / 3600 AS INTEGER) FROM metrics WHERE node_id = ?`).run(id);
     db.exec('COMMIT');
     db.close();
     assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body: payload('1.0.0') })).status, 200);

@@ -78,6 +78,13 @@ CREATE TABLE IF NOT EXISTS metrics (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
 
+/* 每小时是否有样本：数据可信度诊断的 30 天覆盖率用，避免每次都全表 COUNT(DISTINCT ts/3600) */
+CREATE TABLE IF NOT EXISTS metrics_hours (
+  node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  hour INTEGER NOT NULL,
+  PRIMARY KEY (node_id, hour)
+) WITHOUT ROWID;
+
 /* 流量防呆事件台账：分批补记(defer) / 计数器归零(reset) / 疑似共用 token(shared) */
 CREATE TABLE IF NOT EXISTS traffic_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -170,6 +177,14 @@ CREATE TABLE IF NOT EXISTS settings (
   if (cols.length && !cols.includes('last_tx_wm')) db.exec('ALTER TABLE nodes ADD COLUMN last_tx_wm INTEGER NOT NULL DEFAULT 0');
   if (cols.length && !cols.includes('last_ingest_ts')) db.exec('ALTER TABLE nodes ADD COLUMN last_ingest_ts INTEGER NOT NULL DEFAULT 0');
 }
+/* 旧库回填按小时覆盖表（仅首次升级且已有指标数据时执行一次） */
+{
+  const hasMetrics = db.prepare('SELECT 1 AS x FROM metrics LIMIT 1').get();
+  const hourRows = db.prepare('SELECT COUNT(*) AS c FROM metrics_hours').get().c;
+  if (hasMetrics && !hourRows) {
+    db.exec('INSERT OR IGNORE INTO metrics_hours(node_id, hour) SELECT DISTINCT node_id, CAST(ts / 3600 AS INTEGER) FROM metrics');
+  }
+}
 function getSetting(k, def) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
   return row ? row.value : def;
@@ -239,6 +254,12 @@ const trafficEventQ = {
   counts: db.prepare(`SELECT kind, direction, COUNT(*) AS c, COALESCE(SUM(bytes), 0) AS bytes, MAX(ts) AS last_ts
     FROM traffic_events WHERE node_id = ? AND ts >= ? GROUP BY kind, direction`),
   prune: db.prepare('DELETE FROM traffic_events WHERE ts < ?'),
+};
+
+/* ---------------- 按小时样本覆盖（轻量索引表） ---------------- */
+const metricHourQ = {
+  touch: db.prepare('INSERT OR IGNORE INTO metrics_hours(node_id, hour) VALUES(?, ?)'),
+  prune: db.prepare('DELETE FROM metrics_hours WHERE hour < ?'),
 };
 
 /* ---------------- metrics ---------------- */
@@ -380,6 +401,7 @@ seedProbes();
 function prune(retentionDays) {
   const cut = Math.floor(Date.now() / 1000) - retentionDays * 86400;
   metricQ.prune.run(cut);
+  metricHourQ.prune.run(Math.floor(cut / 3600) - 1);
   metricQ.latPrune.run(cut);
   probeLatQ.prune.run(cut);
   trafficEventQ.prune.run(cut);
@@ -389,6 +411,6 @@ function prune(retentionDays) {
 module.exports = {
   db, DATA_DIR,
   getSetting, setSetting,
-  userQ, sessQ, nodeQ, metricQ, probeQ, probeLatQ, trafficEventQ,
+  userQ, sessQ, nodeQ, metricQ, metricHourQ, probeQ, probeLatQ, trafficEventQ,
   rollup, prune,
 };

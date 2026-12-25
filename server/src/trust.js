@@ -41,10 +41,9 @@ const q = {
   recent: db.prepare(`SELECT ts, rx_bytes, tx_bytes, uptime_s FROM metrics
     WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts`),
   globalTs: db.prepare('SELECT DISTINCT ts FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts'),
-  history: db.prepare(`SELECT COUNT(*) AS samples, MIN(ts) AS first_ts, MAX(ts) AS last_ts,
-      COUNT(DISTINCT CAST(ts / 3600 AS INTEGER)) AS hours,
-      COUNT(DISTINCT CAST(ts / 86400 AS INTEGER)) AS days
+  history: db.prepare(`SELECT COUNT(*) AS samples, MIN(ts) AS first_ts, MAX(ts) AS last_ts
     FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ?`),
+  hours: db.prepare('SELECT COUNT(*) AS hours FROM metrics_hours WHERE node_id = ? AND hour >= ? AND hour <= ?'),
   events: trafficEventQ.since,
   eventCounts: trafficEventQ.counts,
 };
@@ -160,8 +159,9 @@ function analyzeNode(n, ctx) {
   /* 30 天原始样本历史覆盖（保留策略以外的时段属于设计内不可见，不计缺失） */
   const histStart = Math.min(nowSec, Math.max(nowSec - D30, created || 0, nowSec - retentionDays * DAY));
   const hist = q.history.get(n.id, histStart, nowSec);
-  const presentDays = Number(hist.days) || 0;
-  const presentHours = Number(hist.hours) || 0;
+  const hourRows = q.hours.get(n.id, Math.floor(histStart / 3600), Math.floor(nowSec / 3600));
+  const presentHours = Number(hourRows.hours) || 0;
+  const presentDays = round1(presentHours / 24);
   const expectedHours = Math.max(0, (nowSec - histStart) / HOUR);
   const expectedDays = expectedHours / 24;
   let pct30;

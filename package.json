@@ -1,6 +1,6 @@
 {
   "name": "nodelens",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "NodeLens — 轻量、零依赖、开源自托管 VPS 节点监控面板",
   "license": "MIT",
