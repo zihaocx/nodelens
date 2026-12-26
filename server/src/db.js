@@ -78,10 +78,12 @@ CREATE TABLE IF NOT EXISTS metrics (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metrics(ts);
 
-/* 每小时是否有样本：数据可信度诊断的 30 天覆盖率用，避免每次都全表 COUNT(DISTINCT ts/3600) */
+/* 每小时样本数：数据可信度诊断的 30 天覆盖率用，避免每次扫描原始明细
+ * metrics 的增删通过下方触发器实时维护（同一秒重复上报覆盖时不重复计数） */
 CREATE TABLE IF NOT EXISTS metrics_hours (
   node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
   hour INTEGER NOT NULL,
+  samples INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (node_id, hour)
 ) WITHOUT ROWID;
 
@@ -177,14 +179,33 @@ CREATE TABLE IF NOT EXISTS settings (
   if (cols.length && !cols.includes('last_tx_wm')) db.exec('ALTER TABLE nodes ADD COLUMN last_tx_wm INTEGER NOT NULL DEFAULT 0');
   if (cols.length && !cols.includes('last_ingest_ts')) db.exec('ALTER TABLE nodes ADD COLUMN last_ingest_ts INTEGER NOT NULL DEFAULT 0');
 }
-/* 旧库回填按小时覆盖表（仅首次升级且已有指标数据时执行一次） */
+/* metrics_hours 旧库升级：补 samples 列；空表（极早版本没有该表）或刚补列时从 metrics 一次性回填。
+ * 新库此时还没有指标，不会进入回填。触发器必须在回填之后创建，避免重复计数。 */
 {
   const hasMetrics = db.prepare('SELECT 1 AS x FROM metrics LIMIT 1').get();
+  const hourCols = db.prepare('PRAGMA table_info(metrics_hours)').all().map((c) => c.name);
+  const addedSamples = !hourCols.includes('samples');
+  if (addedSamples) db.exec('ALTER TABLE metrics_hours ADD COLUMN samples INTEGER NOT NULL DEFAULT 0');
   const hourRows = db.prepare('SELECT COUNT(*) AS c FROM metrics_hours').get().c;
-  if (hasMetrics && !hourRows) {
-    db.exec('INSERT OR IGNORE INTO metrics_hours(node_id, hour) SELECT DISTINCT node_id, CAST(ts / 3600 AS INTEGER) FROM metrics');
+  if (hasMetrics && (addedSamples || !hourRows)) {
+    db.exec('DELETE FROM metrics_hours');
+    db.exec(`INSERT INTO metrics_hours(node_id, hour, samples)
+      SELECT node_id, CAST(ts / 3600 AS INTEGER), COUNT(*) FROM metrics
+      GROUP BY node_id, CAST(ts / 3600 AS INTEGER)`);
   }
 }
+db.exec(`
+CREATE TRIGGER IF NOT EXISTS trg_metrics_hour_ins AFTER INSERT ON metrics BEGIN
+  INSERT INTO metrics_hours(node_id, hour, samples) VALUES (NEW.node_id, CAST(NEW.ts / 3600 AS INTEGER), 1)
+  ON CONFLICT(node_id, hour) DO UPDATE SET samples = samples + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_metrics_hour_del AFTER DELETE ON metrics BEGIN
+  UPDATE metrics_hours SET samples = samples - 1
+    WHERE node_id = OLD.node_id AND hour = CAST(OLD.ts / 3600 AS INTEGER);
+  DELETE FROM metrics_hours
+    WHERE node_id = OLD.node_id AND hour = CAST(OLD.ts / 3600 AS INTEGER) AND samples <= 0;
+END;
+`);
 function getSetting(k, def) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
   return row ? row.value : def;

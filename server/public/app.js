@@ -836,7 +836,7 @@
     const gaps = c.gaps || [];
     if (!c.nodeGapCount) return '<div class="t-gaps-none">近 24 小时没有节点自身缺口</div>';
     if (!gaps.length) return '';
-    return `<details class="t-gaps">
+    return `<details class="t-gaps" data-gap-node="${esc(n.id)}">
       <summary>近 24 小时节点自身缺口 ${c.nodeGapCount} 段 · 共 ${fmtDur(c.missingSec)}</summary>
       <ul>${gaps.map((g) => `<li><span>${fmtShortTime(g.from)} – ${fmtShortTime(g.to)}</span><em>${fmtDur(g.durationSec)}</em></li>`).join('')}</ul>
       ${c.gapsTruncated ? '<div class="t-small">仅显示最近的部分缺口</div>' : ''}
@@ -860,7 +860,7 @@
     const gapNote = c24.nodeGapCount
       ? `节点自身缺口 ${c24.nodeGapCount} 段 · 共 ${fmtDur(c24.missingSec)}`
       : '节点上报连续，无自身缺口';
-    return `<section class="panel tnode level-${esc(n.level)}">
+    return `<section class="panel tnode level-${esc(n.level)}" data-trust-node-id="${esc(n.id)}">
       <div class="tn-head">
         <div class="tn-tt">
           <h4>${esc(n.name)}</h4>
@@ -895,6 +895,9 @@
   function renderTrustBody(data) {
     const body = $('#trustBody');
     if (!body || !data) return;
+    /* 30 秒自动刷新时保留访客已展开的节点缺口明细 */
+    const opened = new Set([...body.querySelectorAll('details.t-gaps[open]')]
+      .map((d) => d.closest('[data-trust-node-id]')?.dataset.trustNodeId).filter(Boolean));
     const o = data.overall || {};
     const counts = o.counts || {};
     const g = o.globalGaps || [];
@@ -930,6 +933,11 @@
       <div class="t-footnote">
         口径说明：近 24 小时覆盖按可观测时间计算，节点自身缺口来自上报中断；全局缺口是所有节点都没有数据的时段，不计入单节点覆盖率。近 30 天覆盖统计原始样本有数据的小时占比，更早的历史流量另存于日聚合中。流量异常保护事件从 v1.2.0 开始记录；旧版 Agent 与运维明细请在后台查看。
       </div>`;
+    for (const id of opened) {
+      const nodeEl = [...body.querySelectorAll('[data-trust-node-id]')].find((el) => el.dataset.trustNodeId === id);
+      const detail = nodeEl && nodeEl.querySelector('details.t-gaps');
+      if (detail) detail.open = true;
+    }
   }
 
   async function renderTrustPage() {
@@ -1080,6 +1088,13 @@
       } catch (e) { /* 忽略瞬时错误 */ }
     }, 5000);
     /* 可信度诊断较重（服务端短缓存），30s 更新一次摘要徽标 */
-    setInterval(() => { fetchTrust().catch(() => {}); }, 30000);
+    setInterval(async () => {
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const data = await fetchTrust();
+        /* 正在看诊断页时同步刷新正文（保留已展开的缺口明细与滚动位置），其他页面只更新徽标 */
+        if (data && state.view === 'trust') renderTrustBody(data);
+      } catch { /* 下一轮自动重试，页面上保留上一次结果 */ }
+    }, 30000);
   })();
 })();

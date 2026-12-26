@@ -40,10 +40,14 @@ function allNodes() {
 const q = {
   recent: db.prepare(`SELECT ts, rx_bytes, tx_bytes, uptime_s FROM metrics
     WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts`),
-  globalTs: db.prepare('SELECT DISTINCT ts FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts'),
-  history: db.prepare(`SELECT COUNT(*) AS samples, MIN(ts) AS first_ts, MAX(ts) AS last_ts
-    FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ?`),
-  hours: db.prepare('SELECT COUNT(*) AS hours FROM metrics_hours WHERE node_id = ? AND hour >= ? AND hour <= ?'),
+  /* 30 天历史只看小时索引：小时数和样本数都能直接汇总，不再扫描原始明细 */
+  hours: db.prepare(`SELECT COUNT(*) AS hours, COALESCE(SUM(samples), 0) AS samples
+    FROM metrics_hours WHERE node_id = ? AND hour >= ? AND hour <= ?`),
+  /* 窗口边界所在小时可能只取了一部分，用主键范围查询扣掉小时内的窗外样本（各不足 1 小时） */
+  beforeHour: db.prepare('SELECT COUNT(*) AS c FROM metrics WHERE node_id = ? AND ts >= ? AND ts < ?'),
+  afterHour: db.prepare('SELECT COUNT(*) AS c FROM metrics WHERE node_id = ? AND ts > ? AND ts <= ?'),
+  firstSample: db.prepare('SELECT ts FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts ASC LIMIT 1'),
+  lastSample: db.prepare('SELECT ts FROM metrics WHERE node_id = ? AND ts >= ? AND ts <= ? ORDER BY ts DESC LIMIT 1'),
   events: trafficEventQ.since,
   eventCounts: trafficEventQ.counts,
 };
@@ -127,9 +131,8 @@ function gapView([from, to]) {
 }
 
 /* ---------- 单节点分析 ---------- */
-function analyzeNode(n, ctx) {
+function analyzeNode(n, ctx, recent) {
   const { nowSec, from24, gapLimit, settingSec, retentionDays, globalGaps } = ctx;
-  const recent = q.recent.all(n.id, from24, nowSec);
   const created = Number(n.created_at) || 0;
   const start = Math.min(nowSec, Math.max(from24, created));
   const rowTs = recent.map((r) => r.ts).filter((ts) => ts >= start);
@@ -158,14 +161,25 @@ function analyzeNode(n, ctx) {
 
   /* 30 天原始样本历史覆盖（保留策略以外的时段属于设计内不可见，不计缺失） */
   const histStart = Math.min(nowSec, Math.max(nowSec - D30, created || 0, nowSec - retentionDays * DAY));
-  const hist = q.history.get(n.id, histStart, nowSec);
-  const hourRows = q.hours.get(n.id, Math.floor(histStart / 3600), Math.floor(nowSec / 3600));
+  const startHour = Math.floor(histStart / 3600);
+  const endHour = Math.floor(nowSec / 3600);
+  const hourRows = q.hours.get(n.id, startHour, endHour);
   const presentHours = Number(hourRows.hours) || 0;
+  let samples = Number(hourRows.samples) || 0;
+  if (samples > 0) {
+    const hourStartTs = startHour * HOUR;
+    const hourEndTs = endHour * HOUR + HOUR - 1;
+    if (histStart > hourStartTs) samples -= Number(q.beforeHour.get(n.id, hourStartTs, histStart).c) || 0;
+    if (nowSec < hourEndTs) samples -= Number(q.afterHour.get(n.id, nowSec, hourEndTs).c) || 0;
+    samples = Math.max(0, samples);
+  }
+  const firstRow = q.firstSample.get(n.id, histStart, nowSec);
+  const lastRow = q.lastSample.get(n.id, histStart, nowSec);
   const presentDays = round1(presentHours / 24);
   const expectedHours = Math.max(0, (nowSec - histStart) / HOUR);
   const expectedDays = expectedHours / 24;
   let pct30;
-  if (expectedHours <= 0) pct30 = hist.samples > 0 ? 100 : 0;
+  if (expectedHours <= 0) pct30 = samples > 0 ? 100 : 0;
   else pct30 = clampPct((presentHours / expectedHours) * 100);
   const coverage30 = {
     pct: pct30,
@@ -173,9 +187,9 @@ function analyzeNode(n, ctx) {
     presentHours,
     expectedHours: round1(expectedHours),
     expectedDays: round1(expectedDays),
-    samples: Number(hist.samples) || 0,
-    firstTs: Number(hist.first_ts) || 0,
-    lastTs: Number(hist.last_ts) || 0,
+    samples,
+    firstTs: firstRow ? Number(firstRow.ts) || 0 : 0,
+    lastTs: lastRow ? Number(lastRow.ts) || 0 : 0,
     retentionDays,
     retentionLimited: retentionDays < 30,
   };
@@ -354,11 +368,20 @@ function buildBase(nowSec = Math.floor(Date.now() / 1000)) {
   const gapLimit = Math.max(180, settingSec * 3);
   const retentionDays = Math.max(1, Math.min(3650, Math.round(Number(getSetting('retentionDays', '90')) || 90)));
   const from24 = nowSec - H24;
-  const globalRows = q.globalTs.all(from24, nowSec);
-  const globalTs = globalRows.map((r) => r.ts);
+  /* 近 24h 每个节点本来就各查一次明细用于缺口/节奏/流量；全局时间戳直接由这些行合并，
+     省掉一次对所有节点 24h 索引的 DISTINCT 扫描（全局缺口语义不变：任一节点有样本即算有观测）。 */
+  const rawNodes = allNodes();
+  const recentByNode = new Map();
+  const globalTs = [];
+  for (const n of rawNodes) {
+    const rows = q.recent.all(n.id, from24, nowSec);
+    recentByNode.set(n.id, rows);
+    for (const r of rows) globalTs.push(r.ts);
+  }
+  globalTs.sort((a, b) => a - b);
   const globalGaps = findGaps(globalTs, from24, nowSec, gapLimit);
   const ctx = { nowSec, from24, gapLimit, settingSec, retentionDays, globalGaps };
-  const nodes = allNodes().map((n) => analyzeNode(n, ctx));
+  const nodes = rawNodes.map((n) => analyzeNode(n, ctx, recentByNode.get(n.id)));
   return {
     generatedAt: nowSec,
     window: {

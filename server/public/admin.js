@@ -489,7 +489,7 @@
     const gaps = c24.gaps || [];
     const agentCls = a.level === 'ok' ? 'ok' : 'warn';
     const issues = (n.issues || []).slice();
-    return `<div class="atnode level-${esc(n.level)}">
+    return `<div class="atnode level-${esc(n.level)}" data-trust-admin="${esc(n.id)}">
       <div class="at-head">
         <div class="at-title">
           <b>${esc(n.name)}</b>
@@ -537,7 +537,7 @@
         ${a.level !== 'ok' ? `<li class="info"><i></i><span>运维提示：${esc(a.label || 'Agent 版本落后')}${a.updatePending ? '（已请求更新，等待节点下一次上报）' : ''}</span></li>` : ''}
         ${!issues.length && a.level === 'ok' ? '<li class="ok"><i></i><span>未发现数据异常</span></li>' : ''}
       </ul>
-      <details class="at-details">
+      <details class="at-details" data-at-detail="${esc(n.id)}">
         <summary>缺口与事件台账明细</summary>
         <div class="at-sub">近 24 小时节点自身缺口（${c24.nodeGapCount || 0} 段，共 ${tDur(c24.missingSec)}）</div>
         ${gaps.length ? `<ul class="at-list">${gaps.map((g) => `<li><span>${tDate(g.from)} – ${tDate(g.to)}</span><em>${tDur(g.durationSec)}</em></li>`).join('')}</ul>${c24.gapsTruncated ? '<div class="at-small">仅显示最近 20 段</div>' : ''}` : '<div class="at-small">没有节点自身缺口</div>'}
@@ -576,15 +576,38 @@
       <div class="at-foot">${(data.notes || []).map((n) => `<div>· ${esc(n)}</div>`).join('')}</div>`;
   }
 
+  let trustAdminInFlight = null;
+  function setTrustAdminHint(text) {
+    const hint = $('#trustAdminHint');
+    if (hint) hint.textContent = text;
+  }
   async function loadAdminTrust() {
     const box = $('#trustAdminBox');
     if (!box) return;
-    try {
-      const data = await api('/api/admin/trust');
-      box.innerHTML = trustAdminHTML(data);
-    } catch (err) {
-      box.innerHTML = `<div class="hint-line" style="color:#c02525">数据可信度加载失败：${esc(err.message)}</div>`;
-    }
+    if (trustAdminInFlight) return trustAdminInFlight;
+    /* 自动刷新时保留管理员已展开的「缺口与事件台账」，不把页面状态刷没 */
+    const opened = new Set([...box.querySelectorAll('.atnode[data-trust-admin] details[open]')]
+      .map((d) => d.closest('.atnode').dataset.trustAdmin).filter(Boolean));
+    trustAdminInFlight = (async () => {
+      try {
+        const data = await api('/api/admin/trust');
+        if (!box.isConnected) return;
+        box.innerHTML = trustAdminHTML(data);
+        for (const id of opened) {
+          const nodeEl = [...box.querySelectorAll('.atnode[data-trust-admin]')].find((el) => el.dataset.trustAdmin === id);
+          const detail = nodeEl && nodeEl.querySelector('details.at-details');
+          if (detail) detail.open = true;
+        }
+        setTrustAdminHint('每 30 秒自动刷新');
+      } catch (err) {
+        /* 自动刷新偶发失败时保留上一次有效结果；首次加载失败才显示错误占位 */
+        if (!box.querySelector('.atnode, .at-overall')) {
+          box.innerHTML = `<div class="hint-line" style="color:#c02525">数据可信度加载失败：${esc(err.message)}</div>`;
+        }
+        setTrustAdminHint('更新失败，稍后自动重试');
+      }
+    })().finally(() => { trustAdminInFlight = null; });
+    return trustAdminInFlight;
   }
 
   $('#trustAdminRefresh').addEventListener('click', async () => {
@@ -649,5 +672,13 @@
     $('#who').textContent = me.username;
     await Promise.all([loadNodes(), loadAdminTrust(), loadProbes(), loadUsers(), loadSettings(), loadCountries(), loadVersion()]);
     setInterval(() => { loadNodes().catch(() => {}); }, 20000);
+    /* 可信度诊断每 30 秒自动刷新；页面在后台标签页时暂停，回到前台立即补一次 */
+    setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      loadAdminTrust().catch(() => {});
+    }, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') loadAdminTrust().catch(() => {});
+    });
   })();
 })();

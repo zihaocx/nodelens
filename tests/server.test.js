@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.3');
+    assert.equal(health.data.version, '1.2.4');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.3');
+    assert.equal(r.data.current, '1.2.4');
     assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.3$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.4$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.3');
+    assert.equal(pub.data.version, '1.2.4');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.3');
+    assert.equal(adm.data.version, '1.2.4');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -632,6 +632,70 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(h.level, 'warn');
     assert.match(h.text, /近 30 天原始样本覆盖/);
     assert.equal(n.level, 'warn');
+  });
+
+  it('数据可信度：小时索引实时维护每小时样本数，30 天覆盖的样本数/首末时间仍与原始明细一致', async () => {
+    const created = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '可信度-小时索引' } });
+    assert.equal(created.status, 200);
+    const id = created.data.id;
+    const now = Math.floor(Date.now() / 1000);
+    const hour0 = Math.floor((now - 7200) / 3600) * 3600;
+    const createdAt = hour0 + 120;
+    const db = new DatabaseSync(dbPath);
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('UPDATE nodes SET created_at = ? WHERE id = ?').run(createdAt, id);
+    const ins = db.prepare('INSERT INTO metrics(node_id, ts, cpu) VALUES(?,?,1)');
+    const hourSamples = (h) => db.prepare('SELECT samples FROM metrics_hours WHERE node_id = ? AND hour = ?').get(id, Math.floor(h / 3600));
+    db.exec('BEGIN');
+    ins.run(id, hour0 + 10);          // 与 created_at 同一小时、但在节点创建之前
+    ins.run(id, hour0 + 20);
+    ins.run(id, hour0 + 30);
+    ins.run(id, createdAt);            // 创建当秒的首条样本
+    ins.run(id, createdAt + 60);
+    ins.run(id, hour0 + 3600 + 10);    // 下一个小时两条
+    ins.run(id, hour0 + 3600 + 20);
+    db.exec('COMMIT');
+    assert.deepEqual({ ...hourSamples(hour0) }, { samples: 5 });
+    assert.deepEqual({ ...hourSamples(hour0 + 3600) }, { samples: 2 });
+
+    /* 同一秒重复覆盖不算新样本；删除一条样本后计数回落，清空的小时行一起移除 */
+    db.prepare(`INSERT INTO metrics(node_id, ts, cpu) VALUES(?,?,?)
+      ON CONFLICT(node_id, ts) DO UPDATE SET cpu = excluded.cpu`).run(id, createdAt, 2);
+    assert.equal(hourSamples(hour0).samples, 5);
+    db.prepare('DELETE FROM metrics WHERE node_id = ? AND ts = ?').run(id, hour0 + 3600 + 20);
+    assert.equal(hourSamples(hour0 + 3600).samples, 1);
+    db.prepare('DELETE FROM metrics WHERE node_id = ? AND ts = ?').run(id, hour0 + 3600 + 10);
+    assert.equal(hourSamples(hour0 + 3600), undefined);
+    db.close();
+
+    /* 上报只新增当前这一条；可信度统计的样本数应只覆盖 [created_at, now]，不能把创建前同小时的旧样本算进去 */
+    assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body: payload('1.0.0') })).status, 200);
+    const pub = await api('/api/trust');
+    assert.equal(pub.status, 200);
+    const n = pub.data.nodes.find((x) => x.id === id);
+    assert.ok(n);
+    const c30 = n.coverage30d;
+    const expectedSamples = 2 + 1; // 创建当秒、创建后 60s 各一条，加上本轮上报的一条
+    assert.equal(c30.samples, expectedSamples);
+    assert.equal(c30.firstTs, createdAt);
+    assert.ok(c30.lastTs >= createdAt);
+    assert.equal(c30.retentionLimited, false);
+    assert.equal(c30.presentHours, 2); // 创建所在小时 + 当前上报小时（上面已删空下一个小时）
+    await sleep(1100); // 下一轮上报落在新的秒，确保是两条不同的原始样本
+    assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body: payload('1.0.0') })).status, 200);
+    const again = (await api('/api/trust')).data.nodes.find((x) => x.id === id);
+    assert.equal(again.coverage30d.samples, expectedSamples + 1);
+
+    /* 删除节点时级联清理小时索引（先清掉第一个小时里创建前的旧样本，避免干扰预期） */
+    const db2 = new DatabaseSync(dbPath);
+    db2.exec('PRAGMA busy_timeout = 5000');
+    db2.prepare('DELETE FROM metrics WHERE node_id = ? AND ts < ?').run(id, createdAt);
+    db2.close();
+    assert.equal((await api(`/api/admin/nodes/${id}`, { method: 'DELETE', cookie })).status, 200);
+    const db3 = new DatabaseSync(dbPath);
+    db3.exec('PRAGMA busy_timeout = 5000');
+    assert.equal(db3.prepare('SELECT COUNT(*) AS c FROM metrics_hours WHERE node_id = ?').get(id).c, 0);
+    db3.close();
   });
 
   it('数据可信度：关闭公开访问后接口需要登录', async () => {
