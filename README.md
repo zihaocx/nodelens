@@ -97,7 +97,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.4`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.5`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -236,7 +236,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.4`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.5`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -255,6 +255,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | 透明度 | 卡片底色透明度，10%（几乎透到壁纸）~100%（纯白不透明），默认 55% |
 
 - 这两个值是全局的，存在数据库 `settings` 表里，**访客也能看到**（走公开接口 `GET /api/config`），所以不需要登录就能带壁纸浏览。
+- 毛玻璃只淡化未点亮的点阵底槽，已点亮的资源 / 网络延迟格保留各自语义色（v1.2.5 修复玻璃规则曾把已点亮格覆盖成灰格的问题）。
 - 壁纸用的是 `background-attachment: fixed`，列表滚动时图片不跟着动；详情页顶部标题栏、Tab 条、右上角状态 chip 也会自动玻璃化，避免文字压在图上看不清。
 - 面板自带一张示例壁纸 `/wallpaper-demo.jpg`（1920×1080，49 KB，可直接拿来试效果），想换成自己的图最省事的做法是传到图床再填链接；也可以把图片放进 `server/public/` 后用 `/文件名` 引用（Docker 部署时用 `docker cp` 拷进容器）。
 - 图床记得开外链；如果图片被防盗链挡住，卡片会退回默认浅色底，文字依然可读。
@@ -269,7 +270,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | --- | --- |
 | Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
 | push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
-| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.4`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.5`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
 | 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
 
 镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：
