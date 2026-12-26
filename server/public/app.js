@@ -248,11 +248,11 @@
   };
   const num2 = (v) => (Number(v) || 0).toFixed(2);
 
-  function dotsHTML(pct, kind) {
+  function dotsHTML(pct, kind, level) {
     const on = Math.round(clampPct(pct) / 100 * DOTS);
     let s = '';
     for (let i = 0; i < DOTS; i++) s += `<span${i < on ? ' class="on"' : ''}></span>`;
-    return `<div class="dots" data-kind="${kind}">${s}</div>`;
+    return `<div class="dots${level ? ' ' + level : ''}" data-kind="${kind}">${s}</div>`;
   }
 
   function statCell(kind, label, pct, value, sub) {
@@ -265,6 +265,11 @@
 
   const latText = (n, p) => (!n.online ? '—' : (p.avg == null ? '超时' : Math.round(p.avg) + ' ms'));
   const latClass = (n, p) => (!n.online || p.avg == null ? 'bad' : p.avg < 60 ? 'ok' : p.avg < 150 ? 'mid' : 'bad');
+  /* 点阵与前面的延迟数字使用同一档语义色：绿=良好、黄=偏高、红=高延迟/超时/离线 */
+  const latDotLevel = (n, p) => {
+    const cls = latClass(n, p);
+    return cls === 'mid' ? 'warn' : cls === 'bad' ? 'bad' : '';
+  };
   const latPct = (p) => (p.avg == null ? 100 : Math.min(100, (p.avg / 300) * 100));
 
   function latencyHTML(n) {
@@ -274,7 +279,7 @@
     const body = rows.map((p) => `<div class="lat-row" data-pid="${p.id}">
         <span class="ln">${esc(p.name)}</span>
         <span class="lv ${latClass(n, p)}">${latText(n, p)}</span>
-        ${dotsHTML(latPct(p), 'lat')}
+        ${dotsHTML(latPct(p), 'lat', latDotLevel(n, p))}
         <span class="lp">${n.online ? (Number(p.loss) || 0).toFixed(1) + '%' : '—'}</span>
       </div>`).join('');
     return `<div class="lat">${head}${body}</div>`;
@@ -475,7 +480,7 @@
           lv.textContent = latText(n, p);
           lv.className = 'lv ' + latClass(n, p);
         }
-        paintDots(row.querySelector('.dots'), latPct(p), '');
+        paintDots(row.querySelector('.dots'), latPct(p), latDotLevel(n, p));
         const lp = row.querySelector('.lp');
         if (lp) lp.textContent = n.online ? (Number(p.loss) || 0).toFixed(1) + '%' : '—';
       });

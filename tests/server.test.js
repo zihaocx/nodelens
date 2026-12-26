@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.5');
+    assert.equal(health.data.version, '1.2.6');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.5');
+    assert.equal(r.data.current, '1.2.6');
     assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.5$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.6$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.5');
+    assert.equal(pub.data.version, '1.2.6');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.5');
+    assert.equal(adm.data.version, '1.2.6');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -712,13 +712,21 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/trust')).status, 200);
   });
 
-  it('毛玻璃样式只淡化未点亮格，已点亮资源/延迟点阵保留语义色', async () => {
+  it('毛玻璃样式只淡化未点亮格，延迟点阵档色与前面的延迟数字对应', async () => {
     const css = (await api('/style.css')).text;
     /* 回归：body.glass .dots span 的优先级曾高于 .dots span.on，把已点亮的延迟与资源格全刷成灰色底槽 */
     assert.match(css, /body\.glass \.dots span:not\(\.on\)\{background:rgba\(16,24,40,\.12\)\}/);
     assert.doesNotMatch(css, /body\.glass \.dots span\{/);
     assert.match(css, /\.dots span\.on\{background:var\(--dot\)\}/);
     assert.match(css, /\.dots\[data-kind="lat"\]\{--dot:#6fb96b\}/);
+    assert.match(css, /\.dots\.warn\{--dot:#e9a13b\}/);
+    assert.match(css, /\.dots\.bad\{--dot:#e5484d\}/);
+    const app = (await api('/app.js')).text;
+    /* 首屏渲染与 5s 原地刷新都要把延迟档位应用到点阵，不能一直用默认绿色 */
+    assert.match(app, /const latDotLevel = \(n, p\) => \{/);
+    assert.match(app, /cls === 'mid' \? 'warn' : cls === 'bad' \? 'bad' : ''/);
+    assert.match(app, /dotsHTML\(latPct\(p\), 'lat', latDotLevel\(n, p\)\)/);
+    assert.match(app, /paintDots\(row\.querySelector\('\.dots'\), latPct\(p\), latDotLevel\(n, p\)\)/);
   });
 });
 
