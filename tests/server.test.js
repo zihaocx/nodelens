@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.6');
+    assert.equal(health.data.version, '1.2.7');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,7 +158,7 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.6');
+    assert.equal(r.data.current, '1.2.7');
     assert.equal(r.data.latest, '1.3.0');
     assert.equal(r.data.hasUpdate, true);
     assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
@@ -166,7 +166,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.6$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.7$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.6');
+    assert.equal(pub.data.version, '1.2.7');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.6');
+    assert.equal(adm.data.version, '1.2.7');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -710,6 +710,53 @@ describe('NodeLens v1.2 integration', () => {
       assert.equal(on.status, 200);
     }
     assert.equal((await api('/api/trust')).status, 200);
+  });
+
+  it('隐私：未登录的节点列表/详情不返回 IPv4、IPv6，登录后和管理接口仍可见', async () => {
+    const secretIp4 = '203.0.113.77';
+    const secretIp6 = '2001:db8::77';
+    const created = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '隐私-IP分层' } });
+    assert.equal(created.status, 200);
+    const id = created.data.id;
+    const report = payload('1.0.0');
+    report.meta.ip4 = secretIp4;
+    report.meta.ip6 = secretIp6;
+    assert.equal((await api('/api/ingest', { method: 'POST', token: created.data.token, body: report })).status, 200);
+
+    /* 公开访问开启时的未登录访客：国家码仍可由服务端推断，但 IP 字段必须为空、原始 IP 不得出现在响应文本中 */
+    const publicList = await api('/api/nodes');
+    assert.equal(publicList.status, 200);
+    const publicNode = publicList.data.nodes.find((x) => x.id === id);
+    assert.ok(publicNode);
+    assert.equal(publicNode.ip4, '');
+    assert.equal(publicNode.ip6, '');
+    assert.ok(!publicList.text.includes(secretIp4), '公开节点列表不得包含 IPv4');
+    assert.ok(!publicList.text.includes(secretIp6), '公开节点列表不得包含 IPv6');
+    const publicDetail = await api(`/api/node/${id}`);
+    assert.equal(publicDetail.status, 200);
+    assert.equal(publicDetail.data.node.ip4, '');
+    assert.equal(publicDetail.data.node.ip6, '');
+    assert.ok(!publicDetail.text.includes(secretIp4), '公开节点详情不得包含 IPv4');
+    assert.ok(!publicDetail.text.includes(secretIp6), '公开节点详情不得包含 IPv6');
+    /* 已登录用户的只读接口与管理员接口仍返回真实 IP，便于后台排查与本人查看 */
+    const authedList = await api('/api/nodes', { cookie });
+    const authedNode = authedList.data.nodes.find((x) => x.id === id);
+    assert.equal(authedNode.ip4, secretIp4);
+    assert.equal(authedNode.ip6, secretIp6);
+    const authedDetail = await api(`/api/node/${id}`, { cookie });
+    assert.equal(authedDetail.data.node.ip4, secretIp4);
+    assert.equal(authedDetail.data.node.ip6, secretIp6);
+    const adminList = await api('/api/admin/nodes', { cookie });
+    const adminNode = adminList.data.nodes.find((x) => x.id === id);
+    assert.equal(adminNode.ip4, secretIp4);
+    assert.equal(adminNode.ip6, secretIp6);
+    assert.ok(adminNode.token);
+
+    /* 未登录前台详情不渲染 IP 行，只显示需要登录 */
+    const app = await api('/app.js');
+    assert.match(app.text, /IPv4 \/ IPv6 地址/);
+    assert.match(app.text, /登录后可见/);
+    assert.equal((await api(`/api/admin/nodes/${id}`, { method: 'DELETE', cookie })).status, 200);
   });
 
   it('毛玻璃样式只淡化未点亮格，延迟点阵档色与前面的延迟数字对应', async () => {

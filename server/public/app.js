@@ -786,7 +786,9 @@
       const memUsed = n.memUsedMb;
       body.innerHTML = `
         <div class="info">
-          ${infoRow('IPv4 地址', n.ip4 || '—')}${infoRow('IPv6 地址', n.ip6 || '—')}
+          ${state.me && state.me.authenticated
+            ? `${infoRow('IPv4 地址', n.ip4 || '—')}${infoRow('IPv6 地址', n.ip6 || '—')}`
+            : infoRow('IPv4 / IPv6 地址', '登录后可见')}
           ${infoRow('CPU 类型', n.cpuModel || '—')}${infoRow('CPU 核心', (n.cores || 0) + ' 核')}
           ${infoRow('操作系统', n.os || '—')}${infoRow('内核版本', n.kernel || '—')}
           ${infoRow('虚拟化', n.virt || '—')}${infoRow('运行时长', fmtUptime(n.uptimeS))}

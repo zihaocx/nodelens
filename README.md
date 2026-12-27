@@ -21,7 +21,7 @@
 - **持续交付**：GitHub Actions 自动测试，并构建 `linux/amd64` / `linux/arm64` 镜像发布到 GHCR；推送 `v*` 标签自动发布 GitHub Release
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
-- **公开面板 + 后台分离**：默认访客免登录即可看仪表盘和各类曲线（只读），右上角点「登录」才进后台；后台「系统设置」里可以关掉公开访问
+- **公开面板 + 后台分离**：默认访客免登录即可看仪表盘和各类曲线（只读），右上角点「登录」才进后台；后台「系统设置」里可以关掉公开访问。未登录访客拿不到节点 IPv4/IPv6 地址（接口与页面均隐藏），登录后可见
 - **外观自定义**：后台「外观」里填一张图床图片链接就是壁纸（也支持面板内 `/wallpaper-demo.jpg` 这种相对路径，留空恢复默认），卡片毛玻璃效果可开关、透明度 10%–100% 可调，访客同样生效
 - **登录**：默认账号 `admin`，首次启动生成随机密码写入数据目录下的 `initial-admin.txt`（Docker 里是 `/data/initial-admin.txt`），也可用 `ADMIN_PASS` 指定；密码存在数据库里，更新版本不会变
 - **存储**：SQLite 单文件（WAL），分钟级数据自动保留（默认 30 天）+ 日级聚合长期保留
@@ -60,7 +60,7 @@ docker compose logs nodelens | grep 已创建                  # 日志里也打
 
 > 默认直接从 GHCR 拉取预构建的多架构镜像（`ghcr.io/zihaocx/nodelens:latest`）。想直接从当前源码本地构建：把第二行换成 `docker compose up -d --build` 即可。
 >
-> 面板默认**访客可看**（只读），右上角点「登录」才进后台；不需要公开的话在「后台 → 系统设置」里关掉「允许访客免登录查看面板」。
+> 面板默认**访客可看**（只读），右上角点「登录」才进后台；不需要公开的话在「后台 → 系统设置」里关掉「允许访客免登录查看面板」。未登录时节点 IPv4/IPv6 不会返回也不显示（详情提示「登录后可见」），只向已登录用户/管理员接口提供。
 >
 > 密码文件在容器的 `/data` 目录（不是 `/app/data`），对应宿主机的 `./data/`。
 > 如果文件不存在（比如数据卷里已经有旧数据库，服务端不会再次初始化），直接重置一个即可：
@@ -97,7 +97,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.6`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.7`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -236,7 +236,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.6`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.7`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -270,7 +270,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | --- | --- |
 | Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
 | push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
-| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.6`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.7`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
 | 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
 
 镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：
@@ -331,9 +331,9 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | GET | `/api/me` | 当前登录用户 |
 | GET | `/api/config` | 公开配置：`publicAccess`、`wallpaperUrl`、`glass`、`glassOpacity`（访客可读） |
 | POST | `/api/ingest` | agent 上报（Bearer node token，无需登录） |
-| GET | `/api/nodes` | 节点列表与最新指标，含 `uptime` 24h 状态条与 `agentVersion / agentOutdated / updatePending` |
+| GET | `/api/nodes` | 节点列表与最新指标，含 `uptime` 24h 状态条与 `agentVersion / agentOutdated / updatePending`；未登录时 `ip4/ip6` 为空，登录后返回 |
 | GET | `/api/trust` | 数据可信度（公开只读）：总体结论、全局缺口、每节点覆盖与流量状态（不含运维明细） |
-| GET | `/api/node/:id` | 单节点详情（同上） |
+| GET | `/api/node/:id` | 单节点详情（同上；未登录时 `ip4/ip6` 为空） |
 | GET | `/api/node/:id/series?range=` | 时间序列（`1h` `1d` `1M` `1Y`） |
 | GET | `/api/node/:id/latency?range=` | 各线路延迟 |
 | GET | `/api/node/:id/probes?range=` | 各延迟目标序列与 `stats`（平均 / P95 / P99 / 抖动 / 丢包率） |

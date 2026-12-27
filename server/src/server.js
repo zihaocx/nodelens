@@ -188,7 +188,10 @@ function loginAllowed(ip) {
 /* ---------------- 序列化 ---------------- */
 const ONLINE_WINDOW = 180; // 秒
 
-function nodeMeta(n) {
+/* 默认按公开视图输出：ip4/ip6 仅对已登录用户返回。
+ * 国家/地区仍由服务端用原始 IP 推断，但原始 IP 本身不会下发。
+ * 管理接口必须显式传 true。 */
+function nodeMeta(n, privateView = false) {
   const latest = metricQ.latest.get(n.id);
   const online = n.last_seen > now() - ONLINE_WINDOW;
   const m = latest || {};
@@ -200,7 +203,8 @@ function nodeMeta(n) {
     cpuModel: n.cpu_model, cores: n.cpu_cores,
     memTotalMb: Math.round((n.mem_total_kb || 0) / 1024),
     diskTotalGb: Math.round((n.disk_total_kb || 0) / 1024 / 1024),
-    ip4: n.ip4, ip6: n.ip6, enabled: !!n.enabled, lastSeen: n.last_seen, online,
+    ip4: privateView ? (n.ip4 || '') : '', ip6: privateView ? (n.ip6 || '') : '',
+    enabled: !!n.enabled, lastSeen: n.last_seen, online,
     country: n.country || guessCountry(n.name, n.ip4, n.timezone || ''),
     countryAuto: !n.country,
     cpu: num(m.cpu), load1: num(m.load1), load5: num(m.load5), load15: num(m.load15),
@@ -617,7 +621,7 @@ route('GET', /^\/api\/nodes$/, async (req, res, _p, _b, ctx) => {
   if (!readOnly(ctx, res)) return;
   /* 在线状态条要用数据库原始列（last_seen / created_at）；列表其余字段仍是驼峰格式 */
   const rawNodes = nodeQ.enabled.all();
-  const list = rawNodes.map(nodeMeta);
+  const list = rawNodes.map((n) => nodeMeta(n, !!ctx.user));
   const rawById = new Map(rawNodes.map((n) => [n.id, n]));
   const monthStart = Math.floor(Date.now() / 1000) - 30 * 86400;
   let rx = 0, tx = 0;
@@ -673,7 +677,7 @@ route('GET', /^\/api\/node\/(\d+)$/, async (req, res, [_id], _b, ctx) => {
   if (!readOnly(ctx, res)) return;
   const n = nodeQ.byId.get(Number(_id));
   if (!n) return json(res, 404, { error: '节点不存在' });
-  json(res, 200, { node: nodeMeta(n) });
+  json(res, 200, { node: nodeMeta(n, !!ctx.user) });
 });
 
 /* 时序：?range=1h|1d|1M|1Y */
@@ -807,7 +811,7 @@ const adminOnly = (ctx, res) => {
 
 route('GET', /^\/api\/admin\/nodes$/, async (req, res, _p, _b, ctx) => {
   if (!adminOnly(ctx, res)) return;
-  const list = nodeQ.all.all().map((n) => ({ ...nodeMeta(n), token: n.token, sort: n.sort, createdAt: n.created_at }));
+  const list = nodeQ.all.all().map((n) => ({ ...nodeMeta(n, true), token: n.token, sort: n.sort, createdAt: n.created_at }));
   json(res, 200, { nodes: list, agentLatest: AGENT_LATEST });
 });
 
