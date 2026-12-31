@@ -13,11 +13,12 @@
 
 - **仪表盘**：在线数、近 30 天流量、节点卡片（内存 / CPU / 硬盘 / 负载 四格点阵进度、实时上下行、出站/入站流量、近 24 小时在线状态条、各目标延迟、在线时长、Agent 版本提示），5s 自动刷新，且是原地更新 DOM（不会闪白、不会丢滚动位置）
 - **数据可信度诊断（v1.2.0，v1.2.4 提速与自动刷新）**：给每个节点的数据做体检并给出「可信 / 基本可信 / 数据异常」结论。前台访客可见：仪表盘顶部状态条、节点卡片/详情页徽标和诊断页 `/#/trust`（全局观测缺口、节点覆盖率、流量统计状态）；后台额外提供上报节奏、流量防呆事件、待补记余量、Agent 状态等完整明细；前/后台诊断页每 30 秒自动刷新
+- **Telegram 告警通知（v1.3.0）**：后台填写 Bot Token 与 Chat ID 后，可在节点离线、CPU/内存/磁盘/每核负载持续超阈值、可信度变为「数据异常」时推送消息；每个异常期间只告警一次，可选重复提醒，恢复后发恢复通知；带持续计时、失败重试与最近通知记录
 - **零外部依赖**：服务端只用 Node 内置模块（`node:http` / `node:crypto` / `node:sqlite`），图表库 ECharts 已内置在 `server/public/vendor/echarts.min.js`，整站离线可用（只有在内置文件缺失时才会回退到 CDN）
 - **详情页**：概况 / 网络延迟 / 网络负载 / 内存使用 / 硬盘使用 五个 Tab，每个图表可独立切换 最近一小时 / 一天 / 一个月 / 一年；概况显示 Agent 版本
 - **网络延迟**：一页搞定所有延迟监控。上方是「各目标平均延迟」总览曲线，下面是每个目标一张卡（最低 / 平均 / 最高三条线 + 当前范围的 平均 / P95 / P99 / 抖动 / 丢包率，超时留空）；目标支持 ICMP 与 TCP，名称和目标地址都能随时改
 - **可编辑的默认线路**：首次启动自带 电信 / 联通 / 移动 / 国际 四个 ICMP 目标（就是普通的延迟目标），在后台「网络延迟」里直接改名、换 IP、加新目标或停用，不需要改配置文件
-- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令、查看 Agent 版本并一键更新；数据可信度明细；面板版本与更新检查、更新日志；账号管理；修改密码；数据保留天数与上报间隔
+- **后台**：节点增删改、禁用、重置上报 token、一键复制安装命令、查看 Agent 版本并一键更新；数据可信度明细；Telegram 告警配置与测试；面板版本与更新检查、更新日志；账号管理；修改密码；数据保留天数与上报间隔
 - **持续交付**：GitHub Actions 自动测试，并构建 `linux/amd64` / `linux/arm64` 镜像发布到 GHCR；推送 `v*` 标签自动发布 GitHub Release
 - **节点旗帜**：按节点名（`HK`、`东京`、`Los Angeles`、`SJC`、`HKG`…）自动识别国家/地区并显示国旗，识别不出来时用系统时区兜底，也可以在后台手动指定
 - **拖动排序**：后台节点表拖动行即可调整顺序，仪表盘节点卡片按同样顺序展示
@@ -97,7 +98,7 @@ docker compose pull
 docker compose up -d
 ```
 
-> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.2.7`（默认 `latest`）。
+> 数据目录 `./data` 不会被替换。`docker compose pull` 拉不到镜像或想跑当前仓库源码时，回退到 `docker compose up -d --build` 即可。需要固定版本可以在 `.env` 里设置 `NODELENS_TAG=1.3.0`（默认 `latest`）。
 
 ### 密码不会因为更新而改变
 
@@ -234,9 +235,37 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 - 后台「数据可信度」：总体结论、Agent 状态提示、全局缺口明细；每个节点显示 6 项明细（24h 覆盖率、30 天样本覆盖、Agent 版本、上报节奏、防呆事件次数、待补记余量），以及流量说明、节点问题和「缺口与事件台账」折叠明细（可看到每条事件的本地时间、类型、方向与数值）。
 - 启动后台时自动加载一次，之后每 30 秒自动刷新（页面隐藏时暂停，回到前台立即补一次）；「刷新诊断」按钮可手动立即拉取。自动刷新保留已展开的缺口与事件台账，偶发失败时保留上一次有效结果并在标题旁提示稍后重试。顶部节点表仍按原有逻辑刷新。
 
+## Telegram 告警（v1.3.0）
+
+后台「Telegram 告警」区域可配置，默认关闭；只支持 Telegram，没有邮件或 Webhook 渠道。需要使用 Telegram 的服务器能访问 `https://api.telegram.org`（高级：`TELEGRAM_API_BASE` 环境变量可指向兼容自建 Bot API 地址或测试 mock）。
+
+### 配置
+
+1. 在 Telegram 向 `@BotFather` 创建机器人，复制 **Bot Token**。
+2. 给机器人发一条消息（或把机器人拉进群/频道并授予发言权限）；`Chat ID` 填数字用户 ID、群组负数 ID 或 `@channelusername`。
+3. 在后台粘贴 Token、填入 Chat ID，勾选「启用 Telegram 告警」，保存后点「发送测试通知」确认收到消息。
+
+- Bot Token 只存在服务端数据库 `settings.alertsConfig` 中，后台接口只返回 `botTokenSet`，绝不下发明文；输入框保存后清空，留空表示保持原 Token，勾选「清除已保存的 Token」才会移除。
+- 配置变更/保存会重置所有规则的持续计时和当前告警 episode；未启用、Token 或 Chat ID 缺失时不会发送。
+- `/api/admin/alerts`（GET/PATCH）与 `/api/admin/alerts/test`（POST）均要求管理员登录；PATCH 参数校验失败返回 400，Telegram 发送失败返回 502。测试通知不要求先启用整个告警功能，但仍需先保存 Token 与 Chat ID。
+
+### 规则与行为
+
+| 规则 | 条件 | 说明 |
+| --- | --- | --- |
+| 节点离线 | `now - last_seen >= offlineSec`（默认 300 秒，范围 30–86400） | 从未上报的新节点不告警；已禁用节点跳过；恢复上报后发恢复通知 |
+| CPU / 内存 / 磁盘 | 最新上报的利用率 `>` 阈值（默认 90%，范围 1–100%） | 只对新鲜上报（在线窗口内）评估；需持续 `sustainSec`（默认 300 秒，可为 0）才告警 |
+| 每核负载 | `load1 / cpu_cores > loadPerCore`（默认 2.0） | 同上；多核按每核归一化 |
+| 数据可信度异常 | 在线节点可信度等级为 `bad`（「数据异常」） | 包括确认的 `shared` 共用 token；同样需持续 `sustainSec` |
+
+- 每个节点每条规则的异常 episode 默认只发送一次；`repeatSec`（默认 0，范围 0–604800 秒）设为正数且问题仍未恢复时按该间隔重复提醒（仍受重试冷却约束）。
+- 恢复后立即发送一次绿色恢复通知并清除该规则状态；服务重启后 `alert_state` 中的 episode/持续计时继续有效，不会重复轰炸。
+- 发送超时 10 秒；失败时记录失败原因，保持告警状态并在 60 秒后重试（完全没发出去的 firing 不会误记为已发）。`alert_log` 保留最近 200 条发送/失败/恢复/测试记录，后台每 30 秒自动刷新记录表。
+- 消息是纯文本，无 Markdown 解析。时间显示使用面板的 `tzOffset`（默认 UTC+8）。
+
 ## 面板版本、更新检查与更新日志
 
-- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.2.7`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
+- 面板版本在 `server/src/version.js` 的 `APP_VERSION`（当前 `1.3.0`）；`GET /api/health` 返回 `{ ok, ts, version, agentVersion }`，仪表盘页脚、后台「面板更新」区域都会显示当前版本与 Agent 最新版本。
 - 后台「面板更新 → 检查更新」调用管理员接口 `GET /api/admin/update-check`：向 GitHub Releases API 查询 `zihaocx/nodelens` 最新正式 Release（不是 draft / prerelease），返回 `current / latest / hasUpdate / releaseUrl / name / publishedAt / notes / error / upgrade`。
   - 成功结果缓存 10 分钟，失败结果缓存 1 分钟；单次查询超时 8 秒；
   - 可通过 `.env` 的 `GITHUB_TOKEN` 提高 GitHub API 额度（不是必需的）；镜像内不包含任何 token；
@@ -270,7 +299,7 @@ curl -fsSL http://<面板地址>/install.sh | bash -s -- --token <节点token> -
 | --- | --- |
 | Pull Request | 运行 Node 24 集成测试（`node --test tests/server.test.js`）和 `sh -n` 脚本语法检查，不推送镜像 |
 | push 到 `main` | 测试通过后构建 `linux/amd64` + `linux/arm64` 镜像并推送到 GHCR，标签为 `latest` 和 `sha-<短提交>` |
-| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.2.7`、`1.2`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
+| push `v*` 标签 | 测试通过后构建并推送版本镜像（`1.3.0`、`1.3`、`latest`、`sha-...`），并用 `CHANGELOG.md` 中对应版本的小节创建 GitHub Release |
 | 手动触发 | 测试并推送 `latest` / `sha-...` 镜像（仅当分支为 `main` 时有 `latest`） |
 
 镜像地址：`ghcr.io/zihaocx/nodelens`。发布新版本的推荐步骤：
@@ -349,6 +378,8 @@ agent (sh)  --publish-->  POST /api/ingest   (Authorization: Bearer <node token>
 | GET/POST/DELETE | `/api/admin/users` | 账号管理 |
 | POST | `/api/admin/password` | 修改自己的密码 |
 | GET/PATCH | `/api/admin/settings` | 数据保留天数、上报间隔 |
+| GET/PATCH | `/api/admin/alerts` | Telegram 告警配置、最近通知记录（管理员；GET 不返回 Bot Token 明文，PATCH 可写入/清除 Token 并重置持续计时） |
+| POST | `/api/admin/alerts/test` | 用已保存的 Telegram 配置发送测试通知（管理员） |
 
 登录失败限制为每 IP 每分钟 10 次。
 
@@ -360,7 +391,7 @@ nodelens/
 ├── tests/server.test.js              # 零依赖集成测试（mock GitHub API + 临时 SQLite）
 ├── CHANGELOG.md / .env.example
 ├── server/
-│   ├── src/{server.js,db.js,trust.js,auth.js,country.js,version.js}
+│   ├── src/{server.js,db.js,trust.js,alerts.js,auth.js,country.js,version.js}
 │   └── public/{index.html,login.html,admin.html,changelog.html,style.css,app.js,admin.js,flags/,vendor/echarts.min.js,wallpaper-demo.jpg}
 ├── agent/{install.sh,agent.sh}
 ├── scripts/{seed-demo.js,reset-admin.js}

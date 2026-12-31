@@ -118,6 +118,135 @@
     box.style.backgroundImage = url ? `url("${url.replace(/"/g, '%22')}")` : '';
   }
 
+  /* ---------------- Telegram 告警 ---------------- */
+  const A_RULE = { offline: '节点离线', cpu: 'CPU', mem: '内存', disk: '磁盘', load: '每核负载', trust: '可信度', test: '测试' };
+  const A_ACTION = { firing: '告警', resolved: '恢复', test: '测试' };
+  function updateAlertBadge(c) {
+    const b = $('#alertBadge');
+    if (!b) return;
+    if (c && c.active) { b.className = 'badge on'; b.textContent = '已启用'; }
+    else if (c && c.enabled) { b.className = 'badge off'; b.textContent = '待完成配置'; }
+    else { b.className = 'badge'; b.textContent = '未启用'; }
+  }
+  function alertResultText(r) {
+    if (r.status !== 'sent') return r.error || '发送失败';
+    if (r.action === 'test') return 'Telegram 通道正常';
+    if (r.rule === 'trust') return r.action === 'firing' ? '数据可信度异常' : '可信度已恢复';
+    if (r.rule === 'offline') return r.action === 'firing' ? `离线约 ${Math.round(Number(r.value) || 0)} 秒` : '已恢复上报';
+    const v = r.rule === 'load' ? (Number(r.value) || 0).toFixed(2) : (Number(r.value) || 0) + '%';
+    return `当前 ${v}`;
+  }
+  function renderAlertHistory(rows) {
+    const tb = $('#alertHistTbl tbody');
+    if (!tb) return;
+    if (!rows || !rows.length) {
+      tb.innerHTML = '<tr><td colspan="6" style="color:#9aa3ad">还没有通知记录。保存配置后可以点「发送测试通知」，之后真实告警与恢复也会记录在这里。</td></tr>';
+      return;
+    }
+    tb.innerHTML = rows.map((r) => `<tr title="${esc(r.text || '')}">
+      <td style="white-space:nowrap">${esc(fmtTime(r.ts))}</td>
+      <td>${esc(r.nodeName || '系统')}</td>
+      <td>${esc(A_RULE[r.rule] || r.ruleLabel || r.rule)}</td>
+      <td>${esc(A_ACTION[r.action] || r.action)}</td>
+      <td><span class="badge ${r.status === 'sent' ? 'on' : 'off'}">${r.status === 'sent' ? '已发送' : '失败'}</span></td>
+      <td style="color:${r.status === 'sent' ? 'var(--muted)' : '#c92a2a'}">${esc(alertResultText(r))}</td>
+    </tr>`).join('');
+  }
+  function applyAlertConfig(c) {
+    c = c || {};
+    $('#alertEnabled').checked = !!c.enabled;
+    $('#alertToken').value = '';
+    $('#alertToken').placeholder = c.botTokenSet ? '已保存 Token，留空保持不变；粘贴新 Token 可替换' : '粘贴 Bot Token（保存后不回显）';
+    $('#alertClearWrap').style.display = c.botTokenSet ? '' : 'none';
+    $('#alertClearToken').checked = false;
+    $('#alertChatId').value = c.chatId || '';
+    $('#alertOfflineEnabled').checked = c.offlineEnabled !== false;
+    $('#alertOfflineSec').value = c.offlineSec;
+    $('#alertCpuEnabled').checked = c.cpuEnabled !== false;
+    $('#alertCpuPct').value = c.cpuPct;
+    $('#alertMemEnabled').checked = c.memEnabled !== false;
+    $('#alertMemPct').value = c.memPct;
+    $('#alertDiskEnabled').checked = c.diskEnabled !== false;
+    $('#alertDiskPct').value = c.diskPct;
+    $('#alertLoadEnabled').checked = c.loadEnabled !== false;
+    $('#alertLoadPerCore').value = c.loadPerCore;
+    $('#alertTrustEnabled').checked = c.trustEnabled !== false;
+    $('#alertSustainSec').value = c.sustainSec;
+    $('#alertRepeatSec').value = c.repeatSec;
+    updateAlertBadge(c);
+  }
+  async function loadAlerts() {
+    try {
+      const st = await api('/api/admin/alerts');
+      applyAlertConfig(st.config);
+      renderAlertHistory(st.history);
+    } catch (err) {
+      renderAlertHistory([]);
+      toast($('#alertMsg'), '告警设置加载失败：' + err.message, false);
+    }
+  }
+  async function loadAlertHistory() {
+    try {
+      const st = await api('/api/admin/alerts');
+      renderAlertHistory(st.history);
+      updateAlertBadge(st.config);
+    } catch { /* 保留上一次记录，下轮再试 */ }
+  }
+
+  $('#saveAlerts').addEventListener('click', async () => {
+    const btn = $('#saveAlerts');
+    btn.disabled = true;
+    try {
+      const body = {
+        enabled: $('#alertEnabled').checked,
+        chatId: $('#alertChatId').value,
+        offlineEnabled: $('#alertOfflineEnabled').checked,
+        offlineSec: Number($('#alertOfflineSec').value),
+        cpuEnabled: $('#alertCpuEnabled').checked,
+        cpuPct: Number($('#alertCpuPct').value),
+        memEnabled: $('#alertMemEnabled').checked,
+        memPct: Number($('#alertMemPct').value),
+        diskEnabled: $('#alertDiskEnabled').checked,
+        diskPct: Number($('#alertDiskPct').value),
+        loadEnabled: $('#alertLoadEnabled').checked,
+        loadPerCore: Number($('#alertLoadPerCore').value),
+        trustEnabled: $('#alertTrustEnabled').checked,
+        sustainSec: Number($('#alertSustainSec').value),
+        repeatSec: Number($('#alertRepeatSec').value),
+      };
+      const token = $('#alertToken').value.trim();
+      if (token) body.botToken = token;
+      if ($('#alertClearToken').checked) body.clearBotToken = true;
+      const st = await api('/api/admin/alerts', { method: 'PATCH', body: JSON.stringify(body) });
+      applyAlertConfig(st.config);
+      renderAlertHistory(st.history);
+      toast($('#alertMsg'), st.config.active ? '已保存，Telegram 告警已启用' : '已保存（Telegram 告警未启用）');
+    } catch (err) {
+      toast($('#alertMsg'), err.message, false);
+    } finally { btn.disabled = false; }
+  });
+
+  $('#testAlert').addEventListener('click', async () => {
+    const btn = $('#testAlert');
+    btn.disabled = true;
+    $('#alertMsg').style.color = 'var(--muted)';
+    $('#alertMsg').textContent = '正在发送测试通知…';
+    try {
+      const r = await api('/api/admin/alerts/test', { method: 'POST', body: '{}' });
+      $('#alertMsg').style.color = '#15803d';
+      $('#alertMsg').textContent = r.message || '测试通知已发送';
+      await loadAlertHistory();
+    } catch (err) {
+      $('#alertMsg').style.color = '#c92a2a';
+      $('#alertMsg').textContent = err.message;
+      await loadAlertHistory();
+    } finally { btn.disabled = false; }
+  });
+  $('#refreshAlerts').addEventListener('click', async () => {
+    await loadAlertHistory();
+    toast($('#alertMsg'), '通知记录已刷新');
+  });
+
   /* ---------------- 网络延迟目标 ---------------- */
   async function loadProbes() {
     const { probes } = await api('/api/admin/probes');
@@ -670,7 +799,7 @@
   (async function boot() {
     const me = await api('/api/me');
     $('#who').textContent = me.username;
-    await Promise.all([loadNodes(), loadAdminTrust(), loadProbes(), loadUsers(), loadSettings(), loadCountries(), loadVersion()]);
+    await Promise.all([loadNodes(), loadAdminTrust(), loadProbes(), loadUsers(), loadSettings(), loadAlerts(), loadCountries(), loadVersion()]);
     setInterval(() => { loadNodes().catch(() => {}); }, 20000);
     /* 可信度诊断每 30 秒自动刷新；页面在后台标签页时暂停，回到前台立即补一次 */
     setInterval(() => {
@@ -680,5 +809,9 @@
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') loadAdminTrust().catch(() => {});
     });
+    setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      loadAlertHistory();
+    }, 30000);
   })();
 })();

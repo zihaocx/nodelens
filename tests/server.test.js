@@ -64,9 +64,9 @@ describe('NodeLens v1.2 integration', () => {
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
-        tag_name: 'v1.3.0',
-        html_url: 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0',
-        name: 'NodeLens v1.3.0',
+        tag_name: 'v1.4.0',
+        html_url: 'https://github.com/zihaocx/nodelens/releases/tag/v1.4.0',
+        name: 'NodeLens v1.4.0',
         published_at: '2026-12-31T00:00:00Z',
         body: 'Mock release notes',
       }));
@@ -118,7 +118,7 @@ describe('NodeLens v1.2 integration', () => {
     const health = await api('/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.data.ok, true);
-    assert.equal(health.data.version, '1.2.7');
+    assert.equal(health.data.version, '1.3.0');
     assert.equal(health.data.agentVersion, '1.0.0');
 
     const cl = await api('/api/changelog');
@@ -158,15 +158,15 @@ describe('NodeLens v1.2 integration', () => {
   it('检查更新：解析最新 Release、比较版本并给出升级命令', async () => {
     const r = await api('/api/admin/update-check', { cookie });
     assert.equal(r.status, 200);
-    assert.equal(r.data.current, '1.2.7');
-    assert.equal(r.data.latest, '1.3.0');
+    assert.equal(r.data.current, '1.3.0');
+    assert.equal(r.data.latest, '1.4.0');
     assert.equal(r.data.hasUpdate, true);
-    assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.3.0');
+    assert.equal(r.data.releaseUrl, 'https://github.com/zihaocx/nodelens/releases/tag/v1.4.0');
     assert.equal(r.data.notes, 'Mock release notes');
     assert.equal(r.data.upgrade, 'docker compose pull && docker compose up -d');
     assert.match(mockSeen.url, /^\/repos\/zihaocx\/nodelens\/releases\/latest$/);
     assert.equal(mockSeen.auth, 'Bearer test-token');
-    assert.match(mockSeen.ua, /^NodeLens\/1\.2\.7$/);
+    assert.match(mockSeen.ua, /^NodeLens\/1\.3\.0$/);
   });
 
   it('Agent 版本上报、一键更新指令的下发与确认', async () => {
@@ -333,7 +333,7 @@ describe('NodeLens v1.2 integration', () => {
 
     const pub = await api('/api/trust');
     assert.equal(pub.status, 200);
-    assert.equal(pub.data.version, '1.2.7');
+    assert.equal(pub.data.version, '1.3.0');
     assert.equal(pub.data.window.hours, 24);
     assert.equal(pub.data.window.gapLimitSec, 180);
     const pn = pub.data.nodes.find((x) => x.id === id);
@@ -359,7 +359,7 @@ describe('NodeLens v1.2 integration', () => {
     assert.equal((await api('/api/admin/trust')).status, 401);
     const adm = await api('/api/admin/trust', { cookie });
     assert.equal(adm.status, 200);
-    assert.equal(adm.data.version, '1.2.7');
+    assert.equal(adm.data.version, '1.3.0');
     assert.equal(adm.data.agentLatest, '1.0.0');
     assert.ok(Array.isArray(adm.data.notes) && adm.data.notes.length >= 3);
     assert.ok(adm.data.overall.advisories);
@@ -869,5 +869,341 @@ describe('NodeLens v1.2 流量水位线持久化', () => {
     db.close();
     assert.equal(row.last_rx_total, THREE_GB);
     assert.equal(row.last_rx_wm, 1000 + 2 * CAP);
+  });
+});
+
+describe('NodeLens v1.3 Telegram 告警', () => {
+  let proc, base, tmpDir, cookie, mock, logs = '';
+  let telegramSeen = [];
+  let telegramFail = false;
+  let offlineId, offlineToken, offlineReport;
+  const TG_TOKEN = '123456789:AAH_nodelens_test_token_abcdefghijklmnopqrstuv';
+  const TG_CHAT = '-1001234567890';
+  const port = 45000 + Math.floor(Math.random() * 10000);
+
+  async function api(pathname, opts = {}) {
+    const headers = { ...(opts.headers || {}) };
+    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+    if (opts.cookie) headers.Cookie = opts.cookie;
+    const r = await fetch(base + pathname, {
+      method: opts.method || 'GET', headers,
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+    });
+    const text = await r.text();
+    let data; try { data = JSON.parse(text); } catch { data = text; }
+    return { status: r.status, data, text, headers: r.headers };
+  }
+
+  async function waitFor(fn, timeout = 4000, label = 'condition') {
+    const t0 = Date.now();
+    let lastErr;
+    while (Date.now() - t0 < timeout) {
+      try { const v = await fn(); if (v) return v; } catch (e) { lastErr = e; }
+      await sleep(50);
+    }
+    throw new Error(`timeout waiting for ${label}${lastErr ? ': ' + lastErr.message : ''}`);
+  }
+
+  function makeReport(name, opts = {}) {
+    return {
+      agent: 2, agentVersion: '1.0.0',
+      meta: {
+        name, os: 'Linux', kernel: '6.8', virt: 'kvm', cpuModel: 'Alert Test CPU', cores: 1,
+        memTotalMb: 1024, diskTotalGb: 20, ip4: '192.0.2.30', timezone: 'Asia/Shanghai',
+      },
+      metrics: {
+        cpu: opts.cpu ?? 10, load1: opts.load1 ?? 0.1, load5: 0.1, load15: 0.1,
+        memUsedMb: opts.memUsedMb ?? 256, swapUsedMb: 0, diskUsedGb: opts.diskUsedGb ?? 5,
+        netRxKbps: 10, netTxKbps: 5, rxBytes: opts.rxBytes ?? 1000, txBytes: opts.txBytes ?? 500,
+        uptimeS: opts.uptimeS ?? 100,
+      },
+      probes: [],
+    };
+  }
+
+  async function createAndIngest(name, opts = {}) {
+    const c = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name } });
+    assert.equal(c.status, 200);
+    const report = makeReport(name, opts);
+    const ing = await api('/api/ingest', { method: 'POST', token: c.data.token, body: report });
+    assert.equal(ing.status, 200);
+    return { id: c.data.id, token: c.data.token, report };
+  }
+
+  async function history(rule) {
+    const r = await api('/api/admin/alerts', { cookie });
+    return r.data.history.filter((x) => !rule || x.rule === rule);
+  }
+
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodelens-alerts-'));
+    mock = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        if (req.method !== 'POST' || req.url !== `/bot${TG_TOKEN}/sendMessage`) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          return res.end('{"ok":false,"description":"not found"}');
+        }
+        let body = {};
+        try { body = JSON.parse(raw); } catch { /* keep empty */ }
+        if (telegramFail) {
+          telegramSeen.push({ url: req.url, body, failed: true, at: Date.now() });
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify({ ok: false, description: 'mock telegram unavailable' }));
+        }
+        telegramSeen.push({ url: req.url, body, at: Date.now() });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, result: { message_id: telegramSeen.length } }));
+      });
+    });
+    await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+    const mockPort = mock.address().port;
+    base = `http://127.0.0.1:${port}`;
+    proc = spawn(process.execPath, [path.join(ROOT, 'server', 'src', 'server.js')], {
+      cwd: ROOT,
+      env: {
+        ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: tmpDir,
+        ADMIN_USER: 'admin', ADMIN_PASS: PASSWORD,
+        ALERT_TICK_MS: '70', TELEGRAM_API_BASE: `http://127.0.0.1:${mockPort}`, NODE_NO_WARNINGS: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    proc.stdout.on('data', (d) => { logs += d; });
+    proc.stderr.on('data', (d) => { logs += d; });
+    let up = false;
+    for (let i = 0; i < 100 && !up; i++) {
+      try { up = (await fetch(base + '/api/health')).ok; } catch { /* wait */ }
+      if (!up) await sleep(100);
+    }
+    if (!up) throw new Error('server did not start:\n' + logs);
+    const login = await api('/api/login', { method: 'POST', body: { username: 'admin', password: PASSWORD } });
+    cookie = login.headers.getSetCookie()[0].split(';')[0];
+  });
+
+  after(async () => {
+    if (proc && proc.exitCode === null) {
+      proc.kill();
+      await Promise.race([once(proc, 'exit'), sleep(3000)]);
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    }
+    if (mock) await new Promise((resolve) => mock.close(resolve));
+    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('告警配置需要管理员、校验参数、Token 只写不回读，并支持测试通知与失败记录', async () => {
+    assert.equal((await api('/api/admin/alerts')).status, 401);
+    assert.equal((await api('/api/admin/alerts', { method: 'PATCH', body: { enabled: true } })).status, 401);
+    assert.equal((await api('/api/admin/alerts/test', { method: 'POST', body: {} })).status, 401);
+    let st = await api('/api/admin/alerts', { cookie });
+    assert.equal(st.status, 200);
+    assert.equal(st.data.config.enabled, false);
+    assert.equal(st.data.config.botTokenSet, false);
+    assert.equal(st.data.config.botToken, undefined);
+    assert.deepEqual(st.data.history, []);
+
+    assert.equal((await api('/api/admin/alerts', { method: 'PATCH', cookie, body: { enabled: true } })).status, 400);
+    assert.equal((await api('/api/admin/alerts', { method: 'PATCH', cookie, body: { enabled: false, botToken: 'bad' } })).status, 400);
+    assert.equal((await api('/api/admin/alerts', { method: 'PATCH', cookie, body: { chatId: 'bad chat id' } })).status, 400);
+    assert.equal((await api('/api/admin/alerts', { method: 'PATCH', cookie, body: { cpuPct: 0 } })).status, 400);
+    assert.equal((await api('/api/admin/alerts/test', { method: 'POST', cookie, body: {} })).status, 400);
+
+    const saved = await api('/api/admin/alerts', { method: 'PATCH', cookie, body: {
+      enabled: true, botToken: TG_TOKEN, chatId: TG_CHAT,
+      offlineEnabled: true, offlineSec: 60,
+      cpuEnabled: true, cpuPct: 50,
+      memEnabled: true, memPct: 80,
+      diskEnabled: true, diskPct: 80,
+      loadEnabled: true, loadPerCore: 1.5,
+      trustEnabled: true, sustainSec: 1, repeatSec: 0,
+    } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.config.botToken, undefined);
+    assert.equal(saved.data.config.botTokenSet, true);
+    assert.equal(saved.data.config.active, true);
+    assert.ok(!saved.text.includes(TG_TOKEN), '保存响应不得回显 Bot Token');
+    const got = await api('/api/admin/alerts', { cookie });
+    assert.ok(!got.text.includes(TG_TOKEN), '查询响应不得回显 Bot Token');
+    assert.equal(got.data.config.chatId, TG_CHAT);
+    assert.equal(got.data.config.cpuPct, 50);
+
+    /* 不重复提交 Token 再次保存其他字段，已存 Token 保持有效 */
+    const patch2 = await api('/api/admin/alerts', { method: 'PATCH', cookie, body: { repeatSec: 0 } });
+    assert.equal(patch2.status, 200);
+    assert.equal(patch2.data.config.botTokenSet, true);
+
+    telegramSeen = [];
+    const sent = await api('/api/admin/alerts/test', { method: 'POST', cookie, body: {} });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.data.ok, true);
+    assert.equal(telegramSeen.length, 1);
+    assert.equal(telegramSeen[0].url, `/bot${TG_TOKEN}/sendMessage`);
+    assert.equal(telegramSeen[0].body.chat_id, TG_CHAT);
+    assert.match(telegramSeen[0].body.text, /测试通知/);
+    assert.equal(telegramSeen[0].body.disable_web_page_preview, true);
+    assert.ok(!sent.text.includes(TG_TOKEN));
+    let h = await history('test');
+    assert.equal(h[0].action, 'test');
+    assert.equal(h[0].status, 'sent');
+    assert.equal(h[0].nodeName, '');
+
+    telegramFail = true;
+    telegramSeen = [];
+    try {
+      const failed = await api('/api/admin/alerts/test', { method: 'POST', cookie, body: {} });
+      assert.equal(failed.status, 502);
+      assert.match(failed.data.error, /mock telegram unavailable/);
+      assert.ok(!failed.text.includes(TG_TOKEN));
+    } finally { telegramFail = false; }
+    h = await history('test');
+    assert.equal(h[0].status, 'failed');
+    assert.match(h[0].error, /mock telegram unavailable/);
+    assert.equal(h[1].status, 'sent');
+  });
+
+  it('节点离线只告警一次，恢复上报后发恢复通知且不重复', async () => {
+    telegramSeen = [];
+    const n = await createAndIngest('告警-离线');
+    offlineId = n.id; offlineToken = n.token; offlineReport = n.report;
+    const db = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('UPDATE nodes SET last_seen = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 300, offlineId);
+    db.close();
+    await waitFor(async () => (await history('offline')).some((x) => x.action === 'firing' && x.status === 'sent' && x.nodeId === offlineId), 4000, 'offline firing');
+    assert.equal(telegramSeen.length, 1);
+    assert.match(telegramSeen[0].body.text, /节点离线/);
+    assert.match(telegramSeen[0].body.text, /告警-离线/);
+    assert.match(telegramSeen[0].body.text, /未收到上报/);
+    assert.equal((await history('offline')).filter((x) => x.action === 'firing' && x.status === 'sent' && x.nodeId === offlineId).length, 1);
+    await sleep(450);
+    assert.equal(telegramSeen.length, 1, '同一离线 episode 在 repeatSec=0 时不得重复发送');
+
+    assert.equal((await api('/api/ingest', { method: 'POST', token: offlineToken, body: offlineReport })).status, 200);
+    await waitFor(async () => (await history('offline')).some((x) => x.action === 'resolved' && x.status === 'sent' && x.nodeId === offlineId), 4000, 'offline recovery');
+    assert.equal(telegramSeen.length, 2);
+    assert.match(telegramSeen[1].body.text, /恢复 · 节点离线/);
+    assert.match(telegramSeen[1].body.text, /已恢复上报/);
+    await sleep(350);
+    assert.equal(telegramSeen.length, 2, '恢复通知也不得重复发送');
+    const db2 = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db2.exec('PRAGMA busy_timeout = 5000');
+    assert.equal(db2.prepare("SELECT COUNT(*) AS c FROM alert_state WHERE node_id = ? AND rule = 'offline'").get(offlineId).c, 0);
+    db2.close();
+  });
+
+  it('CPU 超阈值需持续达到 sustainSec 才告警，可按 repeatSec 重复提醒，恢复后立即通知', async () => {
+    const cfg = await api('/api/admin/alerts', { method: 'PATCH', cookie, body: {
+      enabled: true, offlineEnabled: false, cpuEnabled: true, cpuPct: 50,
+      memEnabled: false, diskEnabled: false, loadEnabled: false, trustEnabled: false,
+      sustainSec: 1, repeatSec: 1,
+    } });
+    assert.equal(cfg.status, 200);
+    await sleep(150);
+    telegramSeen = [];
+    const high = { ...offlineReport, metrics: { ...offlineReport.metrics, cpu: 80 } };
+    assert.equal((await api('/api/ingest', { method: 'POST', token: offlineToken, body: high })).status, 200);
+    await sleep(380);
+    assert.equal(telegramSeen.length, 0, '持续不足 sustainSec 时不应提前告警');
+    await waitFor(() => telegramSeen.length >= 1, 3000, 'sustained CPU firing');
+    assert.match(telegramSeen[0].body.text, /CPU 使用率过高/);
+    assert.match(telegramSeen[0].body.text, /告警-离线/);
+    assert.match(telegramSeen[0].body.text, /80\.0%（阈值 50%）/);
+    await waitFor(() => telegramSeen.length >= 2, 3000, 'repeated CPU reminder');
+    assert.match(telegramSeen[1].body.text, /CPU 使用率过高/);
+    assert.ok(telegramSeen[1].at - telegramSeen[0].at >= 850, '重复提醒间隔应接近 repeatSec');
+    const firingCount = (await history('cpu')).filter((x) => x.nodeId === offlineId && x.action === 'firing' && x.status === 'sent').length;
+    assert.ok(firingCount >= 2);
+
+    const low = { ...offlineReport, metrics: { ...offlineReport.metrics, cpu: 20 } };
+    assert.equal((await api('/api/ingest', { method: 'POST', token: offlineToken, body: low })).status, 200);
+    await waitFor(async () => (await history('cpu')).some((x) => x.nodeId === offlineId && x.action === 'resolved' && x.status === 'sent'), 3000, 'CPU recovery');
+    assert.match(telegramSeen[telegramSeen.length - 1].body.text, /恢复 · CPU 使用率过高/);
+    assert.match(telegramSeen[telegramSeen.length - 1].body.text, /20\.0%（阈值 50%）/);
+    const countAfterRecovery = telegramSeen.length;
+    await sleep(1200);
+    assert.equal(telegramSeen.length, countAfterRecovery, '恢复后不应再重复发送 CPU 告警');
+  });
+
+  it('可信度变为数据异常（疑似共用 token）时告警，解除后发送恢复通知', async () => {
+    const cfg = await api('/api/admin/alerts', { method: 'PATCH', cookie, body: {
+      enabled: true, offlineEnabled: false, cpuEnabled: false, memEnabled: false,
+      diskEnabled: false, loadEnabled: false, trustEnabled: true,
+      sustainSec: 0, repeatSec: 0,
+    } });
+    assert.equal(cfg.status, 200);
+    await sleep(150);
+    telegramSeen = [];
+    const c = await api('/api/admin/nodes', { method: 'POST', cookie, body: { name: '告警-可信度' } });
+    assert.equal(c.status, 200);
+    const id = c.data.id, token = c.data.token;
+    const sendRx = (rx) => api('/api/ingest', { method: 'POST', token, body: makeReport('告警-可信度', { rxBytes: rx, txBytes: 1000 }) });
+    assert.equal((await sendRx(1_000_000)).status, 200);
+    assert.equal((await sendRx(500_000)).status, 200);   // 暂定 reset
+    assert.equal((await sendRx(1_200_000)).status, 200); // 回弹确认 shared → 可信度 bad
+    await waitFor(async () => (await history('trust')).some((x) => x.nodeId === id && x.action === 'firing' && x.status === 'sent'), 4000, 'trust firing');
+    assert.ok(telegramSeen.length >= 1);
+    assert.match(telegramSeen[0].body.text, /数据可信度异常/);
+    assert.match(telegramSeen[0].body.text, /告警-可信度/);
+    assert.match(telegramSeen[0].body.text, /疑似多台机器共用同一 token/);
+    await sleep(300);
+    assert.equal((await history('trust')).filter((x) => x.nodeId === id && x.action === 'firing' && x.status === 'sent').length, 1);
+
+    /* 仅测试库：清掉该节点的事件台账，再上报同累计值触发缓存刷新，可信度恢复 */
+    const db = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('DELETE FROM traffic_events WHERE node_id = ?').run(id);
+    db.close();
+    assert.equal((await sendRx(1_200_000)).status, 200);
+    await waitFor(async () => (await history('trust')).some((x) => x.nodeId === id && x.action === 'resolved' && x.status === 'sent'), 4000, 'trust recovery');
+    assert.match(telegramSeen[telegramSeen.length - 1].body.text, /恢复 · 数据可信度异常/);
+    assert.match(telegramSeen[telegramSeen.length - 1].body.text, /当前等级：可信/);
+  });
+
+  it('告警发送失败不会误记为已发：记录失败，60 秒冷却后重试成功，再进行正常去重', async () => {
+    const cfg = await api('/api/admin/alerts', { method: 'PATCH', cookie, body: {
+      enabled: true, offlineEnabled: true, offlineSec: 60,
+      cpuEnabled: false, memEnabled: false, diskEnabled: false, loadEnabled: false,
+      trustEnabled: false, sustainSec: 0, repeatSec: 0,
+    } });
+    assert.equal(cfg.status, 200);
+    await sleep(150);
+    telegramSeen = [];
+    const beforeSent = (await history('offline')).filter((x) => x.nodeId === offlineId && x.action === 'firing' && x.status === 'sent').length;
+    const beforeFailed = (await history('offline')).filter((x) => x.nodeId === offlineId && x.action === 'firing' && x.status === 'failed').length;
+    const db = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.prepare('UPDATE nodes SET last_seen = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 300, offlineId);
+    db.close();
+    telegramFail = true;
+    try {
+      await waitFor(async () => (await history('offline')).filter((x) => x.nodeId === offlineId && x.action === 'firing' && x.status === 'failed').length > beforeFailed, 3000, 'failed firing log');
+    } finally { telegramFail = false; }
+    assert.equal(telegramSeen.length, 1);
+    assert.equal(telegramSeen[0].failed, true);
+    assert.match((await history('offline')).find((x) => x.nodeId === offlineId && x.status === 'failed').error, /mock telegram unavailable/);
+    const db2 = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db2.exec('PRAGMA busy_timeout = 5000');
+    const st1 = db2.prepare("SELECT * FROM alert_state WHERE node_id = ? AND rule = 'offline'").get(offlineId);
+    assert.equal(st1.active, 1);
+    assert.equal(st1.fired_at, 0, '发送失败不能记成已发，否则永远不会重试');
+    assert.ok(st1.tried_at > 0);
+    await sleep(350);
+    assert.equal(telegramSeen.length, 1, '60 秒重试冷却内不重复请求');
+
+    /* 仅测试加速：把 tried_at 拨回 61 秒，等待下一 tick 真正重试成功 */
+    db2.prepare("UPDATE alert_state SET tried_at = tried_at - 61000 WHERE node_id = ? AND rule = 'offline'").run(offlineId);
+    db2.close();
+    await waitFor(async () => (await history('offline')).filter((x) => x.nodeId === offlineId && x.action === 'firing' && x.status === 'sent').length > beforeSent, 3000, 'firing retry success');
+    assert.equal(telegramSeen.length, 2);
+    assert.ok(!telegramSeen[1].failed);
+    const db3 = new DatabaseSync(path.join(tmpDir, 'nodelens.db'));
+    db3.exec('PRAGMA busy_timeout = 5000');
+    const st2 = db3.prepare("SELECT * FROM alert_state WHERE node_id = ? AND rule = 'offline'").get(offlineId);
+    db3.close();
+    assert.equal(st2.active, 1);
+    assert.ok(st2.fired_at > 0);
+    await sleep(350);
+    assert.equal(telegramSeen.length, 2, '重试成功后同一离线 episode 不再重复发送');
   });
 });

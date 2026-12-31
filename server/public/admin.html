@@ -130,6 +130,63 @@
       </div>
     </section>
 
+    <section class="sec" id="alerts">
+      <div class="sec-head">
+        <h3>Telegram 告警</h3>
+        <span class="desc" style="margin:0">节点离线、资源持续超阈值或可信度异常时通过 Telegram Bot 通知；恢复后发送恢复通知</span>
+        <span class="sp"></span>
+        <span id="alertBadge" class="badge">未启用</span>
+      </div>
+      <div class="row-flex" style="margin-bottom:10px">
+        <label class="chk" style="font-size:12.5px;color:var(--txt)"><input type="checkbox" id="alertEnabled"> 启用 Telegram 告警</label>
+        <span class="hint-line" style="margin:0">向 @BotFather 创建机器人；私聊直接填写你的数字 ID，群组/频道填写负数 ID 或 @频道用户名（机器人需有发言权限）</span>
+      </div>
+      <div class="row-flex" style="margin-bottom:9px">
+        <label style="font-size:12px;color:var(--muted)">Bot Token</label>
+        <input type="password" id="alertToken" autocomplete="new-password" placeholder="粘贴 Bot Token（保存后不回显）" style="flex:1 1 380px;min-width:240px">
+        <label class="chk" id="alertClearWrap" style="display:none;font-size:12px;color:var(--muted)"><input type="checkbox" id="alertClearToken"> 清除已保存的 Token</label>
+      </div>
+      <div class="row-flex" style="margin-bottom:10px">
+        <label style="font-size:12px;color:var(--muted)">Chat ID</label>
+        <input type="text" id="alertChatId" placeholder="例如 123456789、-1001234567890 或 @channelusername" style="flex:1 1 340px;min-width:240px">
+        <span class="hint-line" style="margin:0">Token 仅保存在服务端，接口不会回传明文</span>
+      </div>
+      <div class="row-flex" style="gap:8px 14px;margin-bottom:8px">
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertOfflineEnabled"> 节点离线超过</label>
+        <input type="number" id="alertOfflineSec" min="30" max="86400" step="10" style="width:90px"> <span style="font-size:12px;color:var(--muted)">秒</span>
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertCpuEnabled"> CPU 使用率超过</label>
+        <input type="number" id="alertCpuPct" min="1" max="100" step="1" style="width:76px"> <span style="font-size:12px;color:var(--muted)">%</span>
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertMemEnabled"> 内存使用率超过</label>
+        <input type="number" id="alertMemPct" min="1" max="100" step="1" style="width:76px"> <span style="font-size:12px;color:var(--muted)">%</span>
+      </div>
+      <div class="row-flex" style="gap:8px 14px;margin-bottom:8px">
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertDiskEnabled"> 磁盘使用率超过</label>
+        <input type="number" id="alertDiskPct" min="1" max="100" step="1" style="width:76px"> <span style="font-size:12px;color:var(--muted)">%</span>
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertLoadEnabled"> 每核 1 分钟负载超过</label>
+        <input type="number" id="alertLoadPerCore" min="0.1" max="100" step="0.1" style="width:76px">
+        <label class="chk" style="font-size:12px;color:var(--muted)"><input type="checkbox" id="alertTrustEnabled"> 数据可信度变为「数据异常」</label>
+      </div>
+      <div class="row-flex" style="gap:8px 10px;margin-bottom:10px">
+        <label style="font-size:12px;color:var(--muted)">资源/可信度持续</label>
+        <input type="number" id="alertSustainSec" min="0" max="86400" step="10" style="width:90px"> <span style="font-size:12px;color:var(--muted)">秒才告警</span>
+        <label style="font-size:12px;color:var(--muted)">重复提醒间隔</label>
+        <input type="number" id="alertRepeatSec" min="0" max="604800" step="60" style="width:90px"> <span style="font-size:12px;color:var(--muted)">秒（0 = 每个异常期间只提醒一次，恢复仍会通知）</span>
+      </div>
+      <div class="row-flex" style="margin-bottom:4px">
+        <button class="btn ghost sm" id="saveAlerts" style="height:34px;background:var(--accent);color:#fff;border-color:transparent">保存告警设置</button>
+        <button class="btn ghost sm" id="testAlert" style="height:34px">发送测试通知</button>
+        <button class="btn ghost sm" id="refreshAlerts" style="height:34px">刷新记录</button>
+        <span id="alertMsg" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+      <div class="hint-line">告警使用纯文本消息，不依赖 Markdown；多条规则分别通知。Telegram 不可达时会在 60 秒后重试并记录失败原因（不会泄露 Token）。</div>
+      <div style="margin-top:12px;overflow-x:auto">
+        <table class="tbl" id="alertHistTbl">
+          <thead><tr><th>时间</th><th>节点</th><th>规则</th><th>动作</th><th>结果</th><th>说明</th></tr></thead>
+          <tbody><tr><td colspan="6" style="color:#9aa3ad">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="sec">
       <div class="sec-head">
         <h3>面板更新</h3>

@@ -11,6 +11,7 @@ const auth = require('./auth');
 const { guessCountry, COUNTRY_NAMES } = require('./country');
 const { APP_VERSION } = require('./version');
 const { publicReport: trustPublicReport, adminReport: trustAdminReport, invalidateTrustCache } = require('./trust');
+const alertSvc = require('./alerts');
 
 const PORT = Number(process.env.PORT || 5000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -878,7 +879,11 @@ route('PATCH', /^\/api\/admin\/nodes\/(\d+)$/, async (req, res, [id], body, ctx)
     return json(res, 200, { ok: true, requested: true, pending: true, agentLatest: AGENT_LATEST });
   }
   if (typeof body.name === 'string' && body.name.trim()) nodeQ.setName.run(body.name.trim().slice(0, 64), n.id);
-  if (typeof body.enabled === 'boolean') nodeQ.setEnabled.run(body.enabled ? 1 : 0, n.id);
+  if (typeof body.enabled === 'boolean') {
+    const nextEnabled = body.enabled ? 1 : 0;
+    nodeQ.setEnabled.run(nextEnabled, n.id);
+    if (nextEnabled !== n.enabled) alertSvc.clearNodeState(n.id);
+  }
   if (Number.isFinite(Number(body.sort))) nodeQ.setSort.run(Number(body.sort), n.id);
   if (typeof body.country === 'string') {
     const c = body.country.trim().toLowerCase();
@@ -1079,6 +1084,34 @@ route('PATCH', /^\/api\/admin\/settings$/, async (req, res, _p, body, ctx) => {
   json(res, 200, { ok: true });
 });
 
+/* ========== Telegram 告警（管理员） ========== */
+route('GET', /^\/api\/admin\/alerts$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  json(res, 200, alertSvc.adminState(now()));
+});
+
+route('PATCH', /^\/api\/admin\/alerts$/, async (req, res, _p, body, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  try {
+    alertSvc.updateConfig(body);
+    json(res, 200, { ok: true, ...alertSvc.adminState(now()) });
+  } catch (e) {
+    if (e.status) return json(res, e.status, { error: e.message });
+    throw e;
+  }
+});
+
+route('POST', /^\/api\/admin\/alerts\/test$/, async (req, res, _p, _b, ctx) => {
+  if (!adminOnly(ctx, res)) return;
+  try {
+    const result = await alertSvc.sendTest(now());
+    json(res, 200, { ok: true, messageId: result.messageId, message: '测试通知已发送，请检查 Telegram' });
+  } catch (e) {
+    if (e.status) return json(res, e.status, { error: e.message });
+    throw e;
+  }
+});
+
 /* ========== 静态与 SPA ========== */
 function serveStatic(req, res, pathname) {
   if (pathname === '/install.sh') {
@@ -1153,6 +1186,12 @@ try {
 setInterval(() => {
   try { prune(Number(getSetting('retentionDays', '90'))); } catch (e) { console.error('[prune]', e.message); }
 }, 10 * 60 * 1000).unref();
+
+/* Telegram 告警调度：间隔可仅由测试环境变量缩短，生产默认 15 秒；未启用时 tick 立即返回 */
+const ALERT_TICK_MS = Math.max(50, Number(process.env.ALERT_TICK_MS) || 15000);
+setInterval(() => {
+  alertSvc.tick().catch((e) => console.error('[alerts]', e.message));
+}, ALERT_TICK_MS).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`NodeLens listening on http://${HOST}:${PORT}  (data: ${DATA_DIR})`);

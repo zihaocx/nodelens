@@ -145,6 +145,33 @@ CREATE TABLE IF NOT EXISTS probe_latency (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_probe_latency_ts ON probe_latency(ts);
 
+/* Telegram 告警：每节点每规则的当前状态（持续计时/上次发送）与最近通知记录。
+ * alert_state 随节点删除级联清理；alert_log 保留节点名快照，供后台查看最近发送结果。 */
+CREATE TABLE IF NOT EXISTS alert_state (
+  node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  rule TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 0,
+  since INTEGER NOT NULL DEFAULT 0,
+  fired_at INTEGER NOT NULL DEFAULT 0,
+  tried_at INTEGER NOT NULL DEFAULT 0,
+  value REAL,
+  PRIMARY KEY (node_id, rule)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS alert_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  node_id INTEGER,
+  node_name TEXT NOT NULL DEFAULT '',
+  rule TEXT NOT NULL,
+  action TEXT NOT NULL,
+  value REAL,
+  status TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_alert_log_ts ON alert_log(ts);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
